@@ -1,0 +1,5 @@
+/target
+.env
+
+# Absolute-path symlink into the Obsidian vault — breaks on other machines.
+/roadmap
