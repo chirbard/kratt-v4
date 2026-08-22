@@ -13,6 +13,7 @@
 mod api;
 mod config;
 mod db;
+mod index;
 mod paths;
 mod timeutil;
 
@@ -23,10 +24,10 @@ use config::Config;
 
 type MainResult<Output> = Result<Output, Box<dyn Error + Send + Sync>>;
 
-// Scaffold only: the vault reader, the indexer and the Telegram gateway are
-// not built yet. `kratt-v4` prints the resolved wiring; `kratt-v4 --smoke`
-// additionally makes one live chat call and one live embedding call, so a
-// fresh machine can prove its credentials before any feature exists.
+// `kratt-v4` prints the resolved wiring and nothing else -- it stays free of
+// network calls so it is worth running to check config. `--smoke` makes one
+// live chat and one live embedding call; `--index` rebuilds the vault index.
+// Indexing moves to startup in step 3, once there is a gateway to start.
 fn main() -> MainResult<()> {
     let _ = dotenvy::dotenv();
     let config = Config::from_env()?;
@@ -35,7 +36,23 @@ fn main() -> MainResult<()> {
         if argument == "--smoke" {
             return run_smoke(&config);
         }
+        if argument == "--index" {
+            return run_index(&config);
+        }
     }
+    Ok(())
+}
+
+fn run_index(config: &Config) -> MainResult<()> {
+    let client = api::new_embed_client(
+        config.openrouter_api_key.clone(),
+        config.embed_model.clone(),
+    );
+    let stats = index::rebuild(config, &client)?;
+    println!(
+        "  index:    {} notes, {} links ({} unresolved), {} embedded, {} cached, {} truncated",
+        stats.notes, stats.links, stats.unresolved, stats.embedded, stats.cached, stats.truncated
+    );
     Ok(())
 }
 
@@ -80,7 +97,10 @@ fn smoke_write() -> MainResult<()> {
                 .execute("CREATE TABLE IF NOT EXISTS smoke (day TEXT)", ())
                 .await?;
             connection
-                .execute("INSERT INTO smoke (day) VALUES (?1)", [timeutil::today_iso()])
+                .execute(
+                    "INSERT INTO smoke (day) VALUES (?1)",
+                    [timeutil::today_iso()],
+                )
                 .await?;
             Ok::<(), Box<dyn Error + Send + Sync>>(())
         })?

@@ -28,7 +28,8 @@ fn in_memory_connection_answers_a_query() {
         let database = Builder::new_local(":memory:").build().await?;
         let conn = database.connect()?;
         conn.execute("CREATE TABLE probe (id INTEGER)", ()).await?;
-        conn.execute("INSERT INTO probe (id) VALUES (7)", ()).await?;
+        conn.execute("INSERT INTO probe (id) VALUES (7)", ())
+            .await?;
         let mut rows = conn.query("SELECT id FROM probe", ()).await?;
         let row = match rows.next().await? {
             Some(row) => row,

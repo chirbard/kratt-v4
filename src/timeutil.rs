@@ -20,6 +20,13 @@ pub fn today_iso() -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+// Filesystem timestamps arrive as SystemTime; the indexer needs them as dates.
+pub fn iso_date_from(time: SystemTime) -> String {
+    let seconds = time.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let (year, month, day) = civil_from_days((seconds / 86_400) as i64);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
 pub fn epoch_seconds_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
