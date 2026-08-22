@@ -22,8 +22,13 @@ before any judgement call.
 
 - The app resolves the vault **only** from `VAULT_PATH` in config — never
   through the `roadmap` symlink. Vault access must not depend on repo layout.
-- Machine-written files live under `<vault>/kratt/` only. `notes/`, `files/`
-  and `Templates/` are the user's: never read, never write, never index.
+- Machine-written files live under `<vault>/kratt/` only. Nothing — not the
+  app, not Claude Code — ever writes to `notes/`, `files/` or `Templates/`.
+- Read access differs by who is reading, so keep the two apart:
+  - **Claude Code (you):** never read or index `notes/`, `files/`,
+    `Templates/`. They are the user's, and not your business.
+  - **The kratt app:** indexes and reads `notes/` — that is the whole product.
+    Read-only, always. `files/` and `Templates/` stay out of the index.
 
 ## Roadmap
 
@@ -37,7 +42,7 @@ The vault is its own git repo and auto-commits daily. **After a meaningful
 roadmap change, commit it yourself:**
 
 ```sh
-git -C ~/Documents/obsidian/life commit -- kratt/ -m "..."
+git -C ~/Documents/obsidian/life commit -m "..." -- kratt/
 ```
 
 The message says *why*, not what — the daily auto-commit already captures

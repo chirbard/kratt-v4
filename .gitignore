@@ -3,3 +3,6 @@
 
 # Absolute-path symlink into the Obsidian vault — breaks on other machines.
 /roadmap
+
+# Runtime data (database, logs). KRATT_DATA_DIR points here.
+/kratt-data*
