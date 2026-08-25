@@ -1,5 +1,6 @@
 mod chat;
 mod embed;
+mod logbook;
 
 use std::error::Error;
 

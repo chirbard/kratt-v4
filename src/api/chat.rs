@@ -1,5 +1,5 @@
 use std::error::Error;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use reqwest::blocking::Client;
 use serde::Deserialize;
@@ -8,7 +8,6 @@ use serde_json::{Value, json};
 use super::{ChatClient, OPENROUTER_CHAT_URL, ToolExecutor};
 
 const TOOL_LOOP_LIMIT: usize = 8;
-static LOG_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Deserialize)]
 struct ChatMessage {
@@ -114,6 +113,7 @@ fn append_tool_calls(
     for call in message.tool_calls {
         let arguments: Value = serde_json::from_str(&call.function.arguments)?;
         let result = executor.execute(&call.function.name, &arguments)?;
+        super::logbook::record_tool(&call.function.name, &arguments, &result);
         messages.push(json!({
             "role": "tool", "tool_call_id": call.call_id, "content": result
         }));
@@ -158,14 +158,29 @@ fn post_chat_request(
 
 impl ChatTransport for ReqwestTransport {
     fn post(&self, api_key: &str, body: &Value) -> Result<Value, Box<dyn Error + Send + Sync>> {
-        log_request(body)?;
-        let response = Client::new()
-            .post(OPENROUTER_CHAT_URL)
-            .bearer_auth(api_key)
-            .json(body)
-            .send()?;
-        parse_http_response(response)
+        let started = Instant::now();
+        let outcome = send_chat(api_key, body);
+        let recorded = match &outcome {
+            Ok(response) => Ok(response.clone()),
+            Err(err) => Err(err.to_string()),
+        };
+        // Logging must never take the call down with it: a failed write is
+        // worth a warning, not a lost answer.
+        if let Err(err) = super::logbook::record_call(body, &recorded, started.elapsed().as_millis())
+        {
+            eprintln!("logbook: could not record call: {err}");
+        }
+        outcome
     }
+}
+
+fn send_chat(api_key: &str, body: &Value) -> Result<Value, Box<dyn Error + Send + Sync>> {
+    let response = Client::new()
+        .post(OPENROUTER_CHAT_URL)
+        .bearer_auth(api_key)
+        .json(body)
+        .send()?;
+    parse_http_response(response)
 }
 
 fn parse_http_response(
@@ -177,16 +192,6 @@ fn parse_http_response(
     let status = response.status();
     let body = response.text().unwrap_or_default();
     Err(format!("HTTP {status}: {body}").into())
-}
-
-fn log_request(body: &Value) -> Result<(), Box<dyn Error + Send + Sync>> {
-    let directory = crate::paths::data_file("logs");
-    std::fs::create_dir_all(&directory)?;
-    let stamp = crate::timeutil::timestamp_now().replace([':', '.'], "-");
-    let sequence = LOG_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let path = format!("{directory}/{stamp}-{sequence}.json");
-    std::fs::write(path, serde_json::to_vec_pretty(body)?)?;
-    Ok(())
 }
 
 fn parse_message(response: Value) -> Result<ChatMessage, Box<dyn Error + Send + Sync>> {
