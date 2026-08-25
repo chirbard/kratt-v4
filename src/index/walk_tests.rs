@@ -22,10 +22,11 @@ fn walks_only_markdown_under_notes() {
     if let Err(err) = std::fs::write(temp.path().join("notes/skip.txt"), "skip") {
         panic!("fixture write failed: {err}");
     }
-    let files = match walk(temp.path()) {
-        Ok(files) => files,
+    let walked = match walk(temp.path()) {
+        Ok(walked) => walked,
         Err(err) => panic!("walk failed: {err}"),
     };
+    let files = walked.files;
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].path, "notes/One.md");
 }
@@ -40,11 +41,11 @@ fn skips_dotted_directories() {
     if let Err(err) = std::fs::write(hidden.join("Secret.md"), "secret") {
         panic!("fixture write failed: {err}");
     }
-    let files = match walk(temp.path()) {
-        Ok(files) => files,
+    let walked = match walk(temp.path()) {
+        Ok(walked) => walked,
         Err(err) => panic!("walk failed: {err}"),
     };
-    assert!(files.is_empty());
+    assert!(walked.files.is_empty());
 }
 
 #[cfg(unix)]
@@ -66,11 +67,11 @@ fn skips_symlinked_file_and_directory() {
     if let Err(err) = symlink(&outside, temp.path().join("notes/Folder")) {
         panic!("directory symlink failed: {err}");
     }
-    let files = match walk(temp.path()) {
-        Ok(files) => files,
+    let walked = match walk(temp.path()) {
+        Ok(walked) => walked,
         Err(err) => panic!("walk failed: {err}"),
     };
-    assert!(files.is_empty());
+    assert!(walked.files.is_empty());
 }
 
 #[cfg(unix)]
@@ -85,7 +86,7 @@ fn rejects_a_path_escaping_notes_root() {
         Ok(notes) => notes,
         Err(err) => panic!("canonical notes failed: {err}"),
     };
-    assert!(confined_path(&notes, &outside).is_err());
+    assert!(crate::vault::confined_path(&notes, &outside).is_err());
 }
 
 fn build_locked_tree(notes: &std::path::Path, locked: &std::path::Path) {
@@ -121,10 +122,48 @@ fn an_unreadable_subdirectory_does_not_abort_the_walk() {
     let restored = std::fs::Permissions::from_mode(0o755);
     let _ = std::fs::set_permissions(&locked, restored);
     match result {
-        Ok(files) => {
+        Ok(walked) => {
+            let files = walked.files;
             assert_eq!(files.len(), 1);
             assert_eq!(files[0].path, "notes/Keeper.md");
         }
         Err(err) => panic!("walk aborted on an unreadable subdirectory: {err}"),
+    }
+}
+
+// Conflict copies stay out of the corpus but must not vanish silently: they
+// are a vault problem Markus wants surfaced, so the walk reports them.
+#[test]
+fn reports_syncthing_conflicts_instead_of_indexing_or_hiding_them() {
+    let temp = match tempfile::tempdir() {
+        Ok(temp) => temp,
+        Err(err) => panic!("tempdir: {err}"),
+    };
+    let notes = temp.path().join("notes");
+    if let Err(err) = std::fs::create_dir(&notes) {
+        panic!("create notes: {err}");
+    }
+    let names = [
+        "Daily Notes.md",
+        "Daily Notes.sync-conflict-20260822-162348-A2JIDU5.md",
+        "~syncthing~Daily Notes.md.tmp",
+    ];
+    for name in names {
+        if let Err(err) = std::fs::write(notes.join(name), "body") {
+            panic!("write {name}: {err}");
+        }
+    }
+    match walk(temp.path()) {
+        Ok(walked) => {
+            assert_eq!(walked.files.len(), 1);
+            assert_eq!(walked.files[0].path, "notes/Daily Notes.md");
+            assert_eq!(
+                walked.conflicts,
+                vec![String::from(
+                    "notes/Daily Notes.sync-conflict-20260822-162348-A2JIDU5.md"
+                )]
+            );
+        }
+        Err(err) => panic!("walk: {err}"),
     }
 }

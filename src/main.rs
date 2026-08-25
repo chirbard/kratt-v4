@@ -15,7 +15,9 @@ mod config;
 mod db;
 mod index;
 mod paths;
+mod retrieve;
 mod timeutil;
+mod vault;
 
 use std::error::Error;
 
@@ -24,22 +26,69 @@ use config::Config;
 
 type MainResult<Output> = Result<Output, Box<dyn Error + Send + Sync>>;
 
+// How many notes a search returns. Enough to give the model somewhere to
+// follow wikilinks from, few enough that the whole result set stays readable.
+const SEARCH_LIMIT: usize = 8;
+
 // `kratt-v4` prints the resolved wiring and nothing else -- it stays free of
 // network calls so it is worth running to check config. `--smoke` makes one
-// live chat and one live embedding call; `--index` rebuilds the vault index.
-// Indexing moves to startup in step 3, once there is a gateway to start.
+// live chat and one live embedding call; `--index` rebuilds the vault index;
+// `--search <query>` and `--read <path>` exercise the retrieval the model will
+// use, printing exactly what it would be handed. Indexing moves to startup in
+// step 3, once there is a gateway to start.
 fn main() -> MainResult<()> {
     let _ = dotenvy::dotenv();
     let config = Config::from_env()?;
     report_startup(&config)?;
-    for argument in std::env::args() {
-        if argument == "--smoke" {
-            return run_smoke(&config);
-        }
-        if argument == "--index" {
-            return run_index(&config);
+    let arguments: Vec<String> = std::env::args().collect();
+    let mut index = 1usize;
+    while index < arguments.len() {
+        match arguments[index].as_str() {
+            "--smoke" => return run_smoke(&config),
+            "--index" => return run_index(&config),
+            "--search" => return run_search(&config, rest_of(&arguments, index + 1)),
+            "--read" => return run_read(&config, rest_of(&arguments, index + 1)),
+            _ => index += 1,
         }
     }
+    Ok(())
+}
+
+fn rest_of(arguments: &[String], from: usize) -> String {
+    let mut joined = String::new();
+    let mut index = from;
+    while index < arguments.len() {
+        if !joined.is_empty() {
+            joined.push(' ');
+        }
+        joined.push_str(&arguments[index]);
+        index += 1;
+    }
+    joined
+}
+
+// Prints what the model would be handed, verbatim. Human-readable
+// debuggability is a v1 requirement: if an answer is wrong, the first question
+// is always what retrieval actually returned.
+fn run_search(config: &Config, query: String) -> MainResult<()> {
+    if query.is_empty() {
+        return Err("usage: kratt-v4 --search <query>".into());
+    }
+    let client = api::new_embed_client(
+        config.openrouter_api_key.clone(),
+        config.embed_model.clone(),
+    );
+    let hits = retrieve::search(config, &client, &query, SEARCH_LIMIT)?;
+    println!("{}", retrieve::render_results(&query, &hits));
+    Ok(())
+}
+
+fn run_read(config: &Config, path: String) -> MainResult<()> {
+    if path.is_empty() {
+        return Err("usage: kratt-v4 --read <path>".into());
+    }
+    let note = retrieve::read(config, &path)?;
+    println!("{}", retrieve::render_note(&note));
     Ok(())
 }
 
@@ -53,7 +102,21 @@ fn run_index(config: &Config) -> MainResult<()> {
         "  index:    {} notes, {} links ({} unresolved), {} embedded, {} cached, {} truncated",
         stats.notes, stats.links, stats.unresolved, stats.embedded, stats.cached, stats.truncated
     );
+    report_conflicts(&stats.conflicts);
     Ok(())
+}
+
+// Not indexed, but not hidden either: a conflict copy is a divergent version of
+// a real note, so it must stay out of retrieval -- while still being something
+// Markus wants to hear about.
+fn report_conflicts(conflicts: &[String]) {
+    if conflicts.is_empty() {
+        return;
+    }
+    println!("  conflicts: {} unresolved sync conflicts", conflicts.len());
+    for conflict in conflicts {
+        println!("    {conflict}");
+    }
 }
 
 fn report_startup(config: &Config) -> MainResult<()> {
