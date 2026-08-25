@@ -60,7 +60,7 @@ fn fixture() -> TempDir {
 fn config(vault: &TempDir) -> Config {
     Config {
         openrouter_api_key: String::from("unused"),
-        memory_model: String::from("unused"),
+        chat_model: String::from("unused"),
         embed_model: String::from("fake-model"),
         telegram_bot_token: String::from("unused"),
         telegram_allowed_chat_ids: vec![1],

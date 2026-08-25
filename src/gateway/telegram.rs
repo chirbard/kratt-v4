@@ -68,7 +68,7 @@ pub fn poll(
     let transport = TelegramClient::new(&config.telegram_bot_token)?;
     let chat = crate::api::new_chat_client(
         config.openrouter_api_key.clone(),
-        config.memory_model.clone(),
+        config.chat_model.clone(),
     );
     let mut gateway = Gateway {
         config,

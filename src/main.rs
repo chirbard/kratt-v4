@@ -125,7 +125,7 @@ fn report_startup(config: &Config) -> MainResult<()> {
     println!("kratt-v4 {}", timeutil::timestamp_now());
     println!("  vault:    {}", config.vault_path);
     println!("  data dir: {}", paths::data_dir());
-    println!("  chat:     {}", config.memory_model);
+    println!("  chat:     {}", config.chat_model);
     println!("  embed:    {}", config.embed_model);
     println!(
         "  telegram: token set ({} chars)",
@@ -137,7 +137,7 @@ fn report_startup(config: &Config) -> MainResult<()> {
 fn run_smoke(config: &Config) -> MainResult<()> {
     let chat = api::new_chat_client(
         config.openrouter_api_key.clone(),
-        config.memory_model.clone(),
+        config.chat_model.clone(),
     );
     let answer = chat.complete(Some("Answer with one word."), "Say: ready")?;
     println!("  chat ok:  {}", answer.trim());

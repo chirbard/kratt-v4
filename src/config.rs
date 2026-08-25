@@ -6,7 +6,7 @@ use std::error::Error;
 // does not depend on repo layout.
 pub struct Config {
     pub openrouter_api_key: String,
-    pub memory_model: String,
+    pub chat_model: String,
     pub embed_model: String,
     pub telegram_bot_token: String,
     pub telegram_allowed_chat_ids: Vec<i64>,
@@ -18,7 +18,7 @@ impl Config {
         let allowed = required("TELEGRAM_ALLOWED_CHAT_IDS")?;
         Ok(Self {
             openrouter_api_key: required("OPENROUTER_API_KEY")?,
-            memory_model: required("MEMORY_MODEL")?,
+            chat_model: required("CHAT_MODEL")?,
             embed_model: required("EMBED_MODEL")?,
             telegram_bot_token: required("TELEGRAM_BOT_TOKEN")?,
             telegram_allowed_chat_ids: parse_chat_ids(&allowed)?,
