@@ -1,14 +1,34 @@
 use std::error::Error;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use reqwest::blocking::Client;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{ChatClient, OPENROUTER_CHAT_URL};
+use super::{ChatClient, OPENROUTER_CHAT_URL, ToolExecutor};
+
+const TOOL_LOOP_LIMIT: usize = 8;
+static LOG_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Deserialize)]
 struct ChatMessage {
-    content: String,
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    tool_calls: Vec<ToolCall>,
+}
+
+#[derive(Deserialize)]
+struct ToolCall {
+    #[serde(rename = "id")]
+    call_id: String,
+    function: ToolFunction,
+}
+
+#[derive(Deserialize)]
+struct ToolFunction {
+    name: String,
+    arguments: String,
 }
 
 #[derive(Deserialize)]
@@ -24,11 +44,22 @@ struct ChatResponse {
 pub(super) struct OpenRouterChatClient {
     api_key: String,
     model: String,
+    transport: Box<dyn ChatTransport>,
 }
+
+trait ChatTransport: Send + Sync {
+    fn post(&self, api_key: &str, body: &Value) -> Result<Value, Box<dyn Error + Send + Sync>>;
+}
+
+struct ReqwestTransport;
 
 impl OpenRouterChatClient {
     pub(super) fn new(api_key: String, model: String) -> Self {
-        Self { api_key, model }
+        Self {
+            api_key,
+            model,
+            transport: Box::new(ReqwestTransport),
+        }
     }
 }
 
@@ -39,8 +70,72 @@ impl ChatClient for OpenRouterChatClient {
         prompt: &str,
     ) -> Result<String, Box<dyn Error + Send + Sync>> {
         let messages = build_messages(system, prompt);
-        let response = post_chat_request(&self.api_key, &self.model, messages)?;
+        let response = post_chat_request(self, messages)?;
         first_choice(response)
+    }
+
+    fn complete_with_tools(
+        &self,
+        messages: &mut Vec<Value>,
+        tools: &[Value],
+        executor: &dyn ToolExecutor,
+    ) -> Result<String, Box<dyn Error + Send + Sync>> {
+        tool_loop(self, messages, tools, executor)
+    }
+}
+
+fn tool_loop(
+    client: &OpenRouterChatClient,
+    messages: &mut Vec<Value>,
+    tools: &[Value],
+    executor: &dyn ToolExecutor,
+) -> Result<String, Box<dyn Error + Send + Sync>> {
+    let mut iteration = 0usize;
+    while iteration < TOOL_LOOP_LIMIT {
+        let body = json!({ "model": client.model, "messages": messages, "tools": tools });
+        let response = client.transport.post(&client.api_key, &body)?;
+        let message = parse_message(response)?;
+        if message.tool_calls.is_empty() {
+            return final_content(message);
+        }
+        append_tool_calls(messages, message, executor)?;
+        iteration += 1;
+    }
+    Err(format!("tool loop reached {TOOL_LOOP_LIMIT} iterations").into())
+}
+
+fn append_tool_calls(
+    messages: &mut Vec<Value>,
+    message: ChatMessage,
+    executor: &dyn ToolExecutor,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let assistant = serde_json::to_value(message_to_wire(&message))?;
+    messages.push(assistant);
+    for call in message.tool_calls {
+        let arguments: Value = serde_json::from_str(&call.function.arguments)?;
+        let result = executor.execute(&call.function.name, &arguments)?;
+        messages.push(json!({
+            "role": "tool", "tool_call_id": call.call_id, "content": result
+        }));
+    }
+    Ok(())
+}
+
+fn message_to_wire(message: &ChatMessage) -> Value {
+    let mut calls = Vec::new();
+    for call in &message.tool_calls {
+        calls.push(json!({
+            "id": call.call_id, "type": "function",
+            "function": { "name": call.function.name, "arguments": call.function.arguments }
+        }));
+    }
+    json!({ "role": "assistant", "content": message.content, "tool_calls": calls })
+}
+
+fn final_content(message: ChatMessage) -> Result<String, Box<dyn Error + Send + Sync>> {
+    match message.content {
+        Some(content) => Ok(content),
+        None => Err("chat response had neither content nor tool calls".into()),
     }
 }
 
@@ -54,31 +149,56 @@ fn build_messages(system: Option<&str>, prompt: &str) -> Vec<Value> {
 }
 
 fn post_chat_request(
-    api_key: &str,
-    model: &str,
+    client: &OpenRouterChatClient,
     messages: Vec<Value>,
-) -> Result<reqwest::blocking::Response, Box<dyn Error + Send + Sync>> {
-    let response = Client::new()
-        .post(OPENROUTER_CHAT_URL)
-        .bearer_auth(api_key)
-        .json(&json!({ "model": model, "messages": messages }))
-        .send()?;
+) -> Result<Value, Box<dyn Error + Send + Sync>> {
+    let body = json!({ "model": client.model, "messages": messages });
+    client.transport.post(&client.api_key, &body)
+}
+
+impl ChatTransport for ReqwestTransport {
+    fn post(&self, api_key: &str, body: &Value) -> Result<Value, Box<dyn Error + Send + Sync>> {
+        log_request(body)?;
+        let response = Client::new()
+            .post(OPENROUTER_CHAT_URL)
+            .bearer_auth(api_key)
+            .json(body)
+            .send()?;
+        parse_http_response(response)
+    }
+}
+
+fn parse_http_response(
+    response: reqwest::blocking::Response,
+) -> Result<Value, Box<dyn Error + Send + Sync>> {
     if response.status().is_success() {
-        return Ok(response);
+        return Ok(response.json()?);
     }
     let status = response.status();
     let body = response.text().unwrap_or_default();
     Err(format!("HTTP {status}: {body}").into())
 }
 
-fn first_choice(
-    response: reqwest::blocking::Response,
-) -> Result<String, Box<dyn Error + Send + Sync>> {
-    let mut parsed: ChatResponse = response.json()?;
+fn log_request(body: &Value) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let directory = crate::paths::data_file("logs");
+    std::fs::create_dir_all(&directory)?;
+    let stamp = crate::timeutil::timestamp_now().replace([':', '.'], "-");
+    let sequence = LOG_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let path = format!("{directory}/{stamp}-{sequence}.json");
+    std::fs::write(path, serde_json::to_vec_pretty(body)?)?;
+    Ok(())
+}
+
+fn parse_message(response: Value) -> Result<ChatMessage, Box<dyn Error + Send + Sync>> {
+    let mut parsed: ChatResponse = serde_json::from_value(response)?;
     if parsed.choices.is_empty() {
         return Err("chat response had no choices".into());
     }
-    Ok(parsed.choices.swap_remove(0).message.content)
+    Ok(parsed.choices.swap_remove(0).message)
+}
+
+fn first_choice(response: Value) -> Result<String, Box<dyn Error + Send + Sync>> {
+    final_content(parse_message(response)?)
 }
 
 #[cfg(test)]

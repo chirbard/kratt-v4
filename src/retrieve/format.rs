@@ -26,7 +26,11 @@ pub fn render_results(query: &str, hits: &[Hit]) -> String {
 }
 
 pub fn render_note(note: &NoteView) -> String {
-    let mut out = format!("{}\n{}\n", note.path, dateline(&note.created, &note.modified));
+    let mut out = format!(
+        "{}\n{}\n",
+        note.path,
+        dateline(&note.created, &note.modified)
+    );
     push_context(&mut out, &note.backlinks, &note.folder_note);
     out.push_str("\n---\n");
     out.push_str(&note.body);

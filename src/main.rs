@@ -13,6 +13,7 @@
 mod api;
 mod config;
 mod db;
+mod gateway;
 mod index;
 mod paths;
 mod retrieve;
@@ -51,7 +52,7 @@ fn main() -> MainResult<()> {
             _ => index += 1,
         }
     }
-    Ok(())
+    gateway::run(&config)
 }
 
 fn rest_of(arguments: &[String], from: usize) -> String {

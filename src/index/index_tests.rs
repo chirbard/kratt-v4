@@ -63,6 +63,7 @@ fn config(vault: &TempDir) -> Config {
         memory_model: String::from("unused"),
         embed_model: String::from("fake-model"),
         telegram_bot_token: String::from("unused"),
+        telegram_allowed_chat_ids: vec![1],
         vault_path: vault.path().to_string_lossy().to_string(),
     }
 }

@@ -23,3 +23,14 @@ fn required_returns_a_set_var() {
         Err(err) => panic!("expected a value: {err}"),
     }
 }
+
+#[test]
+fn chat_ids_parse_a_comma_separated_allowlist() {
+    let ids = parse_chat_ids("123, -456");
+    assert!(matches!(ids, Ok(value) if value == vec![123, -456]));
+}
+
+#[test]
+fn chat_ids_reject_non_numeric_values() {
+    assert!(parse_chat_ids("123, stranger").is_err());
+}

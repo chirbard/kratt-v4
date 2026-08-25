@@ -32,7 +32,9 @@ pub(super) fn walk(vault_path: &Path) -> Result<Walked, Box<dyn Error + Send + S
     // costs one note, not the whole rebuild.
     let entries = std::fs::read_dir(&notes)?;
     visit_entries(&notes, entries, &mut walked);
-    walked.files.sort_by(|left, right| left.path.cmp(&right.path));
+    walked
+        .files
+        .sort_by(|left, right| left.path.cmp(&right.path));
     walked.conflicts.sort();
     Ok(walked)
 }

@@ -9,19 +9,34 @@ pub struct Config {
     pub memory_model: String,
     pub embed_model: String,
     pub telegram_bot_token: String,
+    pub telegram_allowed_chat_ids: Vec<i64>,
     pub vault_path: String,
 }
 
 impl Config {
     pub fn from_env() -> Result<Self, Box<dyn Error + Send + Sync>> {
+        let allowed = required("TELEGRAM_ALLOWED_CHAT_IDS")?;
         Ok(Self {
             openrouter_api_key: required("OPENROUTER_API_KEY")?,
             memory_model: required("MEMORY_MODEL")?,
             embed_model: required("EMBED_MODEL")?,
             telegram_bot_token: required("TELEGRAM_BOT_TOKEN")?,
+            telegram_allowed_chat_ids: parse_chat_ids(&allowed)?,
             vault_path: required("VAULT_PATH")?,
         })
     }
+}
+
+fn parse_chat_ids(value: &str) -> Result<Vec<i64>, Box<dyn Error + Send + Sync>> {
+    let mut ids = Vec::new();
+    for part in value.split(',') {
+        let chat_id = part.trim().parse::<i64>()?;
+        ids.push(chat_id);
+    }
+    if ids.is_empty() {
+        return Err("TELEGRAM_ALLOWED_CHAT_IDS must contain a chat ID".into());
+    }
+    Ok(ids)
 }
 
 fn required(key: &str) -> Result<String, Box<dyn Error + Send + Sync>> {

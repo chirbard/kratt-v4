@@ -20,7 +20,10 @@ fn hit(path: &str, created: Option<String>) -> Hit {
 
 #[test]
 fn results_carry_dates_backlinks_and_the_folder_note() {
-    let rendered = render_results("kruv", &[hit("notes/Cars/Kruv.md", Some(String::from("2023-01-05")))]);
+    let rendered = render_results(
+        "kruv",
+        &[hit("notes/Cars/Kruv.md", Some(String::from("2023-01-05")))],
+    );
     assert!(rendered.contains("notes/Cars/Kruv.md"));
     assert!(rendered.contains("created 2023-01-05, modified 2026-08-22"));
     assert!(rendered.contains("folder note: notes/Cars/Cars.md"));

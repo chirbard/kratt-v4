@@ -28,18 +28,56 @@ async fn create_schema(
     Ok(())
 }
 
-async fn seed_rows(connection: &Connection) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+async fn seed_rows(
+    connection: &Connection,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    seed_notes(connection).await?;
+    seed_links(connection).await
+}
+
+async fn seed_notes(
+    connection: &Connection,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let notes = [
-        ("notes/Cars/Kruv.md", "Kruv", "notes/Cars", "hash-kruv", "2023-01-05"),
-        ("notes/Cars/Sibling.md", "Sibling", "notes/Cars", "hash-sibling", "2026-01-05"),
-        ("notes/Source.md", "Source", "notes", "hash-source", "2026-02-05"),
+        (
+            "notes/Cars/Kruv.md",
+            "Kruv",
+            "notes/Cars",
+            "hash-kruv",
+            "2023-01-05",
+        ),
+        (
+            "notes/Cars/Sibling.md",
+            "Sibling",
+            "notes/Cars",
+            "hash-sibling",
+            "2026-01-05",
+        ),
+        (
+            "notes/Source.md",
+            "Source",
+            "notes",
+            "hash-source",
+            "2026-02-05",
+        ),
     ];
     for (path, title, folder, hash, modified) in notes {
         connection.execute("INSERT INTO notes (path, title, folder, embed_hash, created, modified, words) VALUES (?1, ?2, ?3, ?4, NULL, ?5, 10)", (path, title, folder, hash, modified)).await?;
     }
+    Ok(())
+}
+
+async fn seed_links(
+    connection: &Connection,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let links = [
         ("notes/Source.md", "notes/Cars/Kruv.md", "Kruv", "wikilink"),
-        ("notes/Cars/Sibling.md", "notes/Cars/Kruv.md", "Cars", "folder"),
+        (
+            "notes/Cars/Sibling.md",
+            "notes/Cars/Kruv.md",
+            "Cars",
+            "folder",
+        ),
     ];
     for (source, target, raw, kind) in links {
         connection

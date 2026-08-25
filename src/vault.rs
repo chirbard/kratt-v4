@@ -28,9 +28,15 @@ pub fn confined_path(
 }
 
 // Vault-relative `notes/...` form, the spelling used everywhere in the DB.
-pub fn relative_path(notes: &Path, canonical: &Path) -> Result<String, Box<dyn Error + Send + Sync>> {
+pub fn relative_path(
+    notes: &Path,
+    canonical: &Path,
+) -> Result<String, Box<dyn Error + Send + Sync>> {
     let relative = canonical.strip_prefix(notes)?;
-    Ok(format!("notes/{}", relative.to_string_lossy().replace('\\', "/")))
+    Ok(format!(
+        "notes/{}",
+        relative.to_string_lossy().replace('\\', "/")
+    ))
 }
 
 #[cfg(test)]
