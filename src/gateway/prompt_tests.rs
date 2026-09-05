@@ -46,3 +46,13 @@ fn prompt_states_todays_date_for_reasoning_about_old_notes()
     assert!(prompt.contains(&crate::timeutil::today_iso()));
     Ok(())
 }
+
+#[test]
+fn prompt_directs_recency_questions_to_git() -> Result<(), Box<dyn Error + Send + Sync>> {
+    let temporary = tempfile::tempdir()?;
+    std::fs::create_dir_all(temporary.path().join("notes"))?;
+    let prompt = system(temporary.path().to_str().ok_or("non-utf8 temp path")?, &[])?;
+    assert!(prompt.contains("call recent_changes first"));
+    assert!(prompt.contains("note_diff"));
+    Ok(())
+}

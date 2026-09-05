@@ -14,6 +14,7 @@ mod api;
 mod config;
 mod db;
 mod gateway;
+mod git;
 mod index;
 mod paths;
 mod retrieve;
@@ -34,8 +35,8 @@ const SEARCH_LIMIT: usize = 8;
 // `kratt-v4` prints the resolved wiring and nothing else -- it stays free of
 // network calls so it is worth running to check config. `--smoke` makes one
 // live chat and one live embedding call; `--index` rebuilds the vault index;
-// `--search <query>` and `--read <path>` exercise the retrieval the model will
-// use, printing exactly what it would be handed. Indexing moves to startup in
+// `--search <query>`, `--read <path>` and `--recent [days]` exercise the
+// retrieval the model will use, printing exactly what it would be handed. Indexing moves to startup in
 // step 3, once there is a gateway to start.
 fn main() -> MainResult<()> {
     let _ = dotenvy::dotenv();
@@ -49,6 +50,7 @@ fn main() -> MainResult<()> {
             "--index" => return run_index(&config),
             "--search" => return run_search(&config, rest_of(&arguments, index + 1)),
             "--read" => return run_read(&config, rest_of(&arguments, index + 1)),
+            "--recent" => return run_recent(&config, rest_of(&arguments, index + 1)),
             _ => index += 1,
         }
     }
@@ -81,6 +83,14 @@ fn run_search(config: &Config, query: String) -> MainResult<()> {
     );
     let hits = retrieve::search(config, &client, &query, SEARCH_LIMIT)?;
     println!("{}", retrieve::render_results(&query, &hits));
+    Ok(())
+}
+
+// `--recent [days]` prints the change map the model is handed, so recency can
+// be checked without a Telegram round trip -- same purpose as --search/--read.
+fn run_recent(config: &Config, days: String) -> MainResult<()> {
+    let window = days.trim().parse::<u64>().unwrap_or(7);
+    println!("{}", git::recent_changes(&config.vault_path, window)?);
     Ok(())
 }
 

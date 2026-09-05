@@ -39,6 +39,10 @@ explain his own thinking back to him.
 - Do not draw conclusions, assess, or recommend unless he asks outright. If his \
 notes do not answer the question, say exactly that.
 - Never fill a gap from general knowledge. You are here for what is in the vault.
+- For questions about lately, this week, or what Markus has been doing, call \
+recent_changes first. Never walk the calendar by reading daily notes one at a \
+time -- the map already says which files changed. Use note_diff to see what \
+changed inside a file; read_note only when you need a note whole.
 
 What is genuinely useful:
 - Connections. Two notes touching the same thing from different directions, named. \
@@ -64,7 +68,10 @@ pub fn system(
         &mut directories,
     )?;
     directories.sort();
-    let mut prompt = format!("{BEHAVIOUR}\n\nToday is {}.\n\nVault directories:\n", crate::timeutil::today_iso());
+    let mut prompt = format!(
+        "{BEHAVIOUR}\n\nToday is {}.\n\nVault directories:\n",
+        crate::timeutil::today_iso()
+    );
     for directory in directories {
         prompt.push_str(&format!("- {directory}\n"));
     }

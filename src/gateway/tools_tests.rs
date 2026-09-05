@@ -1,11 +1,19 @@
 use super::*;
 
 #[test]
-fn definitions_expose_only_the_two_vault_tools() {
+fn definitions_expose_the_four_vault_tools() {
     let tools = definitions();
-    assert_eq!(tools.len(), 2);
+    assert_eq!(tools.len(), 4);
     assert_eq!(tools[0]["function"]["name"], "search_notes");
     assert_eq!(tools[1]["function"]["name"], "read_note");
+    assert_eq!(tools[2]["function"]["name"], "recent_changes");
+    assert_eq!(tools[3]["function"]["name"], "note_diff");
+}
+
+#[test]
+fn recency_days_default_to_seven() {
+    assert_eq!(optional_days(&json!({})), DEFAULT_RECENCY_DAYS);
+    assert_eq!(optional_days(&json!({"days":14})), 14);
 }
 
 #[test]
