@@ -1,8 +1,9 @@
 # kratt-v4
 
 Reads an Obsidian vault and answers questions over it through a Telegram bot.
-**It never edits the user's notes.** Design lives in `roadmap/V4.md` — read it
-before any judgement call.
+**It never edits the user's notes.** Start at `roadmap/roadmap.md` — it indexes
+the design notes, the build state, and the hazards this vault actually
+produces. Read the relevant ones before any judgement call.
 
 ## Code rules
 
