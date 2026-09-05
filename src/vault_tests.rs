@@ -67,3 +67,42 @@ fn relative_path_uses_the_vault_relative_spelling() {
         Err(err) => panic!("relative_path: {err}"),
     }
 }
+
+// A missing note is the model guessing a spelling, not an attack: the error
+// must name the path and point at the way out.
+#[test]
+fn confined_path_reports_a_missing_note_by_name() {
+    let temp = fixture();
+    let notes = match notes_root(&temp.path().to_string_lossy()) {
+        Ok(notes) => notes,
+        Err(err) => panic!("notes_root: {err}"),
+    };
+    let missing = notes.join("Cars").join("Kruv.md");
+    let message = match confined_path(&notes, &missing) {
+        Ok(path) => panic!("expected failure, got {}", path.display()),
+        Err(err) => err.to_string(),
+    };
+    assert!(message.contains("no such note: notes/Cars/Kruv.md"), "{message}");
+    assert!(message.contains("search_notes"), "{message}");
+    assert!(!message.contains("os error 2"), "{message}");
+}
+
+// The escape case keeps its own wording, so the log can tell the two apart.
+#[test]
+fn confined_path_escape_error_is_not_the_missing_note_error() {
+    let temp = fixture();
+    let notes = match notes_root(&temp.path().to_string_lossy()) {
+        Ok(notes) => notes,
+        Err(err) => panic!("notes_root: {err}"),
+    };
+    let outside = temp.path().join("Outside.md");
+    if let Err(err) = std::fs::write(&outside, "outside") {
+        panic!("write: {err}");
+    }
+    let message = match confined_path(&notes, &outside) {
+        Ok(path) => panic!("expected failure, got {}", path.display()),
+        Err(err) => err.to_string(),
+    };
+    assert!(message.contains("escapes notes root"), "{message}");
+    assert!(!message.contains("no such note"), "{message}");
+}
