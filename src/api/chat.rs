@@ -139,10 +139,10 @@ fn close_without_tools(
     Ok(content)
 }
 
-// By the ninth call the question sits behind thousands of tokens of note
-// content, mostly Estonian, and the model answers in whatever it read last.
-// Restating the question at the very end re-anchors both the task and the
-// language without any language detection on our side.
+// By the ninth call the question sits behind ~20k tokens of note content,
+// mostly Estonian, and the model answers in whatever it read last. Quoting the
+// question and saying "the language it is written in" was not enough -- the
+// model does not infer, so we detect the language and name it outright.
 fn budget_nudge(messages: &[Value]) -> String {
     let mut question = None;
     for message in messages {
@@ -152,10 +152,17 @@ fn budget_nudge(messages: &[Value]) -> String {
     }
     match question {
         Some(question) => format!(
-            "{BUDGET_EXHAUSTED} The question was: \"{question}\" Reply in the language that \
-question is written in."
+            "{BUDGET_EXHAUSTED} The question was: \"{question}\" Reply in {}.",
+            language_name(question)
         ),
         None => BUDGET_EXHAUSTED.to_string(),
+    }
+}
+
+fn language_name(text: &str) -> &'static str {
+    match whatlang::detect(text) {
+        Some(info) if info.is_reliable() => info.lang().eng_name(),
+        _ => "the language the question is written in",
     }
 }
 
