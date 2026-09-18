@@ -153,15 +153,26 @@ fn closing_nudge_restates_the_question_and_its_language()
 -> Result<(), Box<dyn Error + Send + Sync>> {
     let (client, fake) =
         exhausted_client(vec![json!({"choices":[{"message":{"content":"nothing found"}}]})]);
-    let mut messages = vec![json!({"role":"user","content":"Did I note X?"})];
+    let question = "Did I write a note anywhere about automating the monthly bookkeeping?";
+    let mut messages = vec![json!({"role":"user","content":question})];
     client.complete_with_tools(&mut messages, &[json!({})], &FakeExecutor)?;
     let nudge = closing_nudge(&fake)?;
     assert_eq!(nudge["role"], "system");
     let content = nudge["content"].as_str().unwrap_or_default();
     assert!(content.starts_with(BUDGET_EXHAUSTED));
-    assert!(content.contains("\"Did I note X?\""), "{content}");
-    assert!(content.contains("language"), "{content}");
+    assert!(content.contains(&format!("\"{question}\"")), "{content}");
+    // "The language it is written in" was ignored; the concrete name is not.
+    assert!(content.ends_with("Reply in English."), "{content}");
     Ok(())
+}
+
+#[test]
+fn language_name_detects_estonian_and_hedges_on_short_text() {
+    assert_eq!(
+        language_name("Kas ma kirjutasin kuskile märkme igakuise raamatupidamise automatiseerimisest?"),
+        "Estonian"
+    );
+    assert_eq!(language_name("ok"), "the language the question is written in");
 }
 
 #[test]
