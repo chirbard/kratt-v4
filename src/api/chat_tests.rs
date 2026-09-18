@@ -113,10 +113,10 @@ impl ChatTransport for SharedTransport {
     }
 }
 
-// Eight rounds of searching is not wasted: the ninth call carries no tools,
+// Eight rounds of searching is not wasted: the ninth call forbids tool use,
 // so the model has to answer from what it found.
 #[test]
-fn tool_loop_closes_without_tools_after_eight_iterations()
+fn tool_loop_closes_with_tool_choice_none_after_eight_iterations()
 -> Result<(), Box<dyn Error + Send + Sync>> {
     let (client, fake) = exhausted_client(vec![
         json!({"choices":[{"message":{"content":"nothing found"}}]}),
@@ -130,7 +130,8 @@ fn tool_loop_closes_without_tools_after_eight_iterations()
     };
     assert_eq!(bodies.len(), TOOL_LOOP_LIMIT + 1);
     assert!(bodies[TOOL_LOOP_LIMIT - 1].get("tools").is_some());
-    assert!(bodies[TOOL_LOOP_LIMIT].get("tools").is_none());
+    assert!(bodies[TOOL_LOOP_LIMIT].get("tools").is_some());
+    assert_eq!(bodies[TOOL_LOOP_LIMIT]["tool_choice"], "none");
     let last = match bodies[TOOL_LOOP_LIMIT]["messages"].as_array() {
         Some(last) => last,
         None => return Err("closing body had no messages".into()),
@@ -146,5 +147,17 @@ fn tool_loop_fails_if_the_model_still_wants_tools_after_the_budget() {
     let (client, _fake) = exhausted_client(vec![tool_response()]);
     let mut messages = Vec::new();
     let error = client.complete_with_tools(&mut messages, &[], &FakeExecutor);
+    assert!(error.is_err());
+}
+
+// Seen in production: with tools withheld, DeepSeek printed its tool-call
+// tokens as text and the gateway sent that to Telegram as the answer.
+#[test]
+fn tool_loop_rejects_leaked_tool_markup_in_the_closing_answer() {
+    let leaked = "<｜DSML｜tool_calls>\n<｜DSML｜invoke name=\"read_note\">";
+    let (client, _fake) =
+        exhausted_client(vec![json!({"choices":[{"message":{"content":leaked}}]})]);
+    let mut messages = Vec::new();
+    let error = client.complete_with_tools(&mut messages, &[json!({})], &FakeExecutor);
     assert!(error.is_err());
 }

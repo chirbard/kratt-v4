@@ -103,29 +103,45 @@ fn tool_loop(
         append_tool_calls(messages, message, executor)?;
         iteration += 1;
     }
-    close_without_tools(client, messages)
+    close_without_tools(client, messages, tools)
 }
 
 // The model can search for absence forever: a "did I ever note X" question
 // has no natural stopping point, and one run burned all eight rounds cycling
 // synonyms. Throwing that work away with an error helps nobody, so the last
-// word is a call with no tools at all -- the model must answer from what it
-// already has, including "I looked in these places and found nothing".
+// word is a call with tool_choice "none" -- the model must answer from what
+// it already has, including "I looked in these places and found nothing".
+//
+// The tools stay declared on purpose. Dropping them entirely put DeepSeek's
+// chat template out of tool mode while the transcript was full of tool
+// turns, and its tool-call tokens leaked into the content as raw markup.
 fn close_without_tools(
     client: &OpenRouterChatClient,
     messages: &mut Vec<Value>,
+    tools: &[Value],
 ) -> Result<String, Box<dyn Error + Send + Sync>> {
     messages.push(json!({ "role": "system", "content": BUDGET_EXHAUSTED }));
-    let body = json!({ "model": client.model, "messages": messages });
+    let body = json!({
+        "model": client.model, "messages": messages, "tools": tools, "tool_choice": "none"
+    });
     let response = client.transport.post(&client.api_key, &body)?;
     let message = parse_message(response)?;
-    if message.tool_calls.is_empty() {
-        return final_content(message);
+    if !message.tool_calls.is_empty() {
+        return Err(format!(
+            "tool loop reached {TOOL_LOOP_LIMIT} iterations and the model still wanted tools"
+        )
+        .into());
     }
-    Err(
-        format!("tool loop reached {TOOL_LOOP_LIMIT} iterations and the model still wanted tools")
-            .into(),
-    )
+    let content = final_content(message)?;
+    if looks_like_leaked_tool_call(&content) {
+        return Err("model emitted raw tool-call markup instead of an answer".into());
+    }
+    Ok(content)
+}
+
+// A reply that is really an unparsed tool call must never reach Telegram.
+fn looks_like_leaked_tool_call(content: &str) -> bool {
+    content.contains("<｜DSML｜") || content.contains("<tool_call>") || content.contains("tool_calls>")
 }
 
 fn append_tool_calls(
