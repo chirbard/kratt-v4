@@ -120,7 +120,7 @@ fn close_without_tools(
     messages: &mut Vec<Value>,
     tools: &[Value],
 ) -> Result<String, Box<dyn Error + Send + Sync>> {
-    messages.push(json!({ "role": "system", "content": BUDGET_EXHAUSTED }));
+    messages.push(json!({ "role": "system", "content": budget_nudge(messages) }));
     let body = json!({
         "model": client.model, "messages": messages, "tools": tools, "tool_choice": "none"
     });
@@ -137,6 +137,26 @@ fn close_without_tools(
         return Err("model emitted raw tool-call markup instead of an answer".into());
     }
     Ok(content)
+}
+
+// By the ninth call the question sits behind thousands of tokens of note
+// content, mostly Estonian, and the model answers in whatever it read last.
+// Restating the question at the very end re-anchors both the task and the
+// language without any language detection on our side.
+fn budget_nudge(messages: &[Value]) -> String {
+    let mut question = None;
+    for message in messages {
+        if message["role"] == "user" {
+            question = message["content"].as_str();
+        }
+    }
+    match question {
+        Some(question) => format!(
+            "{BUDGET_EXHAUSTED} The question was: \"{question}\" Reply in the language that \
+question is written in."
+        ),
+        None => BUDGET_EXHAUSTED.to_string(),
+    }
 }
 
 // A reply that is really an unparsed tool call must never reach Telegram.
