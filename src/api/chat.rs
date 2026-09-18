@@ -8,6 +8,9 @@ use serde_json::{Value, json};
 use super::{ChatClient, OPENROUTER_CHAT_URL, ToolExecutor};
 
 const TOOL_LOOP_LIMIT: usize = 8;
+const BUDGET_EXHAUSTED: &str = "Your search budget for this question is used up. Answer now from \
+what you have already found. If nothing answered the question, say so and name what you searched \
+for and where you looked.";
 
 #[derive(Deserialize)]
 struct ChatMessage {
@@ -100,7 +103,29 @@ fn tool_loop(
         append_tool_calls(messages, message, executor)?;
         iteration += 1;
     }
-    Err(format!("tool loop reached {TOOL_LOOP_LIMIT} iterations").into())
+    close_without_tools(client, messages)
+}
+
+// The model can search for absence forever: a "did I ever note X" question
+// has no natural stopping point, and one run burned all eight rounds cycling
+// synonyms. Throwing that work away with an error helps nobody, so the last
+// word is a call with no tools at all -- the model must answer from what it
+// already has, including "I looked in these places and found nothing".
+fn close_without_tools(
+    client: &OpenRouterChatClient,
+    messages: &mut Vec<Value>,
+) -> Result<String, Box<dyn Error + Send + Sync>> {
+    messages.push(json!({ "role": "system", "content": BUDGET_EXHAUSTED }));
+    let body = json!({ "model": client.model, "messages": messages });
+    let response = client.transport.post(&client.api_key, &body)?;
+    let message = parse_message(response)?;
+    if message.tool_calls.is_empty() {
+        return final_content(message);
+    }
+    Err(
+        format!("tool loop reached {TOOL_LOOP_LIMIT} iterations and the model still wanted tools")
+            .into(),
+    )
 }
 
 fn append_tool_calls(
@@ -166,7 +191,8 @@ impl ChatTransport for ReqwestTransport {
         };
         // Logging must never take the call down with it: a failed write is
         // worth a warning, not a lost answer.
-        if let Err(err) = super::logbook::record_call(body, &recorded, started.elapsed().as_millis())
+        if let Err(err) =
+            super::logbook::record_call(body, &recorded, started.elapsed().as_millis())
         {
             eprintln!("logbook: could not record call: {err}");
         }

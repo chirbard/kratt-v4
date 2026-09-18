@@ -83,22 +83,67 @@ fn tool_loop_executes_and_appends_results() -> Result<(), Box<dyn Error + Send +
     Ok(())
 }
 
-#[test]
-fn tool_loop_stops_at_eight_iterations() {
+fn exhausted_client(closing: Vec<Value>) -> (OpenRouterChatClient, std::sync::Arc<FakeTransport>) {
     let mut responses = VecDeque::new();
     let mut count = 0usize;
     while count < TOOL_LOOP_LIMIT {
         responses.push_back(tool_response());
         count += 1;
     }
+    for response in closing {
+        responses.push_back(response);
+    }
+    let fake = std::sync::Arc::new(FakeTransport {
+        responses: Mutex::new(responses),
+        bodies: Mutex::new(Vec::new()),
+    });
     let client = OpenRouterChatClient {
         api_key: "key".into(),
         model: "model".into(),
-        transport: Box::new(FakeTransport {
-            responses: Mutex::new(responses),
-            bodies: Mutex::new(Vec::new()),
-        }),
+        transport: Box::new(SharedTransport(fake.clone())),
     };
+    (client, fake)
+}
+
+struct SharedTransport(std::sync::Arc<FakeTransport>);
+
+impl ChatTransport for SharedTransport {
+    fn post(&self, api_key: &str, body: &Value) -> Result<Value, Box<dyn Error + Send + Sync>> {
+        self.0.post(api_key, body)
+    }
+}
+
+// Eight rounds of searching is not wasted: the ninth call carries no tools,
+// so the model has to answer from what it found.
+#[test]
+fn tool_loop_closes_without_tools_after_eight_iterations()
+-> Result<(), Box<dyn Error + Send + Sync>> {
+    let (client, fake) = exhausted_client(vec![
+        json!({"choices":[{"message":{"content":"nothing found"}}]}),
+    ]);
+    let mut messages = Vec::new();
+    let answer = client.complete_with_tools(&mut messages, &[json!({})], &FakeExecutor)?;
+    assert_eq!(answer, "nothing found");
+    let bodies = match fake.bodies.lock() {
+        Ok(bodies) => bodies,
+        Err(_) => return Err("fake body lock poisoned".into()),
+    };
+    assert_eq!(bodies.len(), TOOL_LOOP_LIMIT + 1);
+    assert!(bodies[TOOL_LOOP_LIMIT - 1].get("tools").is_some());
+    assert!(bodies[TOOL_LOOP_LIMIT].get("tools").is_none());
+    let last = match bodies[TOOL_LOOP_LIMIT]["messages"].as_array() {
+        Some(last) => last,
+        None => return Err("closing body had no messages".into()),
+    };
+    let nudge = &last[last.len() - 1];
+    assert_eq!(nudge["role"], "system");
+    assert_eq!(nudge["content"], BUDGET_EXHAUSTED);
+    Ok(())
+}
+
+#[test]
+fn tool_loop_fails_if_the_model_still_wants_tools_after_the_budget() {
+    let (client, _fake) = exhausted_client(vec![tool_response()]);
     let mut messages = Vec::new();
     let error = client.complete_with_tools(&mut messages, &[], &FakeExecutor);
     assert!(error.is_err());

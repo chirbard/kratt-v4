@@ -56,3 +56,15 @@ fn prompt_directs_recency_questions_to_git() -> Result<(), Box<dyn Error + Send 
     assert!(prompt.contains("note_diff"));
     Ok(())
 }
+
+// A "did I ever write about X" question has no natural end; without a stated
+// budget the model cycled synonyms until the tool loop cut it off.
+#[test]
+fn prompt_tells_the_model_when_to_give_up() -> Result<(), Box<dyn Error + Send + Sync>> {
+    let temporary = tempfile::tempdir()?;
+    std::fs::create_dir_all(temporary.path().join("notes"))?;
+    let prompt = system(temporary.path().to_str().ok_or("non-utf8 temp path")?, &[])?;
+    assert!(prompt.contains("eight rounds"));
+    assert!(prompt.contains("name what you tried"));
+    Ok(())
+}
