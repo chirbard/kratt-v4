@@ -121,7 +121,7 @@ fn tool_loop_closes_with_tool_choice_none_after_eight_iterations()
     let (client, fake) = exhausted_client(vec![
         json!({"choices":[{"message":{"content":"nothing found"}}]}),
     ]);
-    let mut messages = Vec::new();
+    let mut messages = vec![json!({"role":"user","content":"Did I note X?"})];
     let answer = client.complete_with_tools(&mut messages, &[json!({})], &FakeExecutor)?;
     assert_eq!(answer, "nothing found");
     let bodies = match fake.bodies.lock() {
@@ -132,13 +132,35 @@ fn tool_loop_closes_with_tool_choice_none_after_eight_iterations()
     assert!(bodies[TOOL_LOOP_LIMIT - 1].get("tools").is_some());
     assert!(bodies[TOOL_LOOP_LIMIT].get("tools").is_some());
     assert_eq!(bodies[TOOL_LOOP_LIMIT]["tool_choice"], "none");
-    let last = match bodies[TOOL_LOOP_LIMIT]["messages"].as_array() {
-        Some(last) => last,
-        None => return Err("closing body had no messages".into()),
+    Ok(())
+}
+
+fn closing_nudge(fake: &FakeTransport) -> Result<Value, Box<dyn Error + Send + Sync>> {
+    let bodies = match fake.bodies.lock() {
+        Ok(bodies) => bodies,
+        Err(_) => return Err("fake body lock poisoned".into()),
     };
-    let nudge = &last[last.len() - 1];
+    match bodies[TOOL_LOOP_LIMIT]["messages"].as_array() {
+        Some(last) => Ok(last[last.len() - 1].clone()),
+        None => Err("closing body had no messages".into()),
+    }
+}
+
+// The question is quoted so the last thing the model sees fixes the task and
+// the language, not the Estonian notes it just read.
+#[test]
+fn closing_nudge_restates_the_question_and_its_language()
+-> Result<(), Box<dyn Error + Send + Sync>> {
+    let (client, fake) =
+        exhausted_client(vec![json!({"choices":[{"message":{"content":"nothing found"}}]})]);
+    let mut messages = vec![json!({"role":"user","content":"Did I note X?"})];
+    client.complete_with_tools(&mut messages, &[json!({})], &FakeExecutor)?;
+    let nudge = closing_nudge(&fake)?;
     assert_eq!(nudge["role"], "system");
-    assert_eq!(nudge["content"], BUDGET_EXHAUSTED);
+    let content = nudge["content"].as_str().unwrap_or_default();
+    assert!(content.starts_with(BUDGET_EXHAUSTED));
+    assert!(content.contains("\"Did I note X?\""), "{content}");
+    assert!(content.contains("language"), "{content}");
     Ok(())
 }
 
