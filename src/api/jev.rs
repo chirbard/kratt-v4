@@ -62,6 +62,15 @@ impl DecisionClient for OpenRouterJevClient {
         let response = self.post(&request_body(&self.model, state, question))?;
         parse_noul(&response)
     }
+
+    fn yes_probabilities(
+        &self,
+        state: &str,
+        instructions: &[Value],
+    ) -> Result<Vec<f64>, Box<dyn Error + Send + Sync>> {
+        let response = self.post(&batch_body(&self.model, state, instructions))?;
+        parse_batch(&response, instructions.len())
+    }
 }
 
 fn send_decision(api_key: &str, body: &Value) -> Result<Value, Box<dyn Error + Send + Sync>> {
@@ -83,6 +92,25 @@ fn send_decision(api_key: &str, body: &Value) -> Result<Value, Box<dyn Error + S
 fn request_body(model: &str, state: &str, question: Value) -> Value {
     let mut questions = Map::new();
     questions.insert(QUESTION.to_string(), question);
+    body_with_questions(model, state, questions)
+}
+
+fn batch_body(model: &str, state: &str, instructions: &[Value]) -> Value {
+    let mut questions = Map::new();
+    let mut index = 0usize;
+    while index < instructions.len() {
+        questions.insert(batch_name(index), noul_question(&instructions[index]));
+        index += 1;
+    }
+    body_with_questions(model, state, questions)
+}
+
+// Answers come back keyed by question name, so the name carries the position.
+fn batch_name(index: usize) -> String {
+    format!("q{}", index + 1)
+}
+
+fn body_with_questions(model: &str, state: &str, questions: Map<String, Value>) -> Value {
     let mut body = Map::new();
     body.insert("model".to_string(), Value::String(model.to_string()));
     body.insert("state".to_string(), Value::String(state.to_string()));
@@ -114,6 +142,20 @@ fn parse_choice(response: &Value) -> Result<String, Box<dyn Error + Send + Sync>
         Some(label) => Ok(label.to_string()),
         None => Err(format!("choice answer missing in {response}").into()),
     }
+}
+
+fn parse_batch(response: &Value, count: usize) -> Result<Vec<f64>, Box<dyn Error + Send + Sync>> {
+    let mut probabilities = Vec::new();
+    let mut index = 0usize;
+    while index < count {
+        let name = batch_name(index);
+        match response["answers"][name.as_str()]["noul"].as_f64() {
+            Some(probability) => probabilities.push(probability),
+            None => return Err(format!("noul answer {name} missing in {response}").into()),
+        }
+        index += 1;
+    }
+    Ok(probabilities)
 }
 
 fn parse_noul(response: &Value) -> Result<f64, Box<dyn Error + Send + Sync>> {

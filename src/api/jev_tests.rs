@@ -61,3 +61,27 @@ fn a_response_without_the_answer_is_an_error_not_a_default() {
     assert!(parse_choice(&response).is_err());
     assert!(parse_noul(&response).is_err());
 }
+
+#[test]
+fn a_batch_asks_one_noul_per_instruction_named_by_position() {
+    let instructions = vec![json!({"note": "first"}), json!({"note": "second"})];
+    let body = batch_body("typesafe/jev-1.13", "query", &instructions);
+    assert_eq!(body["questions"]["q1"]["type"], "noul");
+    assert_eq!(body["questions"]["q1"]["instructions"]["note"], "first");
+    assert_eq!(body["questions"]["q2"]["instructions"]["note"], "second");
+}
+
+// Order is the whole point: answer q2 must land in position 2 whatever order
+// the JSON object comes back in.
+#[test]
+fn a_batch_response_parses_back_into_question_order() {
+    let response = json!({"answers": {
+        "q2": {"type": "noul", "noul": 0.2},
+        "q1": {"type": "noul", "noul": 0.9}
+    }});
+    match parse_batch(&response, 2) {
+        Ok(probabilities) => assert_eq!(probabilities, vec![0.9, 0.2]),
+        Err(err) => panic!("parse_batch: {err}"),
+    }
+    assert!(parse_batch(&response, 3).is_err());
+}

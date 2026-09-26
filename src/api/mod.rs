@@ -55,6 +55,15 @@ pub trait DecisionClient: Send + Sync {
         state: &str,
         instructions: &serde_json::Value,
     ) -> Result<f64, Box<dyn Error + Send + Sync>>;
+
+    // Many yes/no questions about one state, in one call. Each is judged on
+    // its own, so the answers are comparable scores -- which is what ranking
+    // needs, and what a single choice cannot give.
+    fn yes_probabilities(
+        &self,
+        state: &str,
+        instructions: &[serde_json::Value],
+    ) -> Result<Vec<f64>, Box<dyn Error + Send + Sync>>;
 }
 
 pub fn new_chat_client(api_key: String, model: String) -> impl ChatClient {
