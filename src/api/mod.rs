@@ -1,11 +1,13 @@
 mod chat;
 mod embed;
+mod jev;
 mod logbook;
 
 use std::error::Error;
 
 const OPENROUTER_CHAT_URL: &str = "https://openrouter.ai/api/v1/chat/completions";
 const OPENROUTER_EMBED_URL: &str = "https://openrouter.ai/api/v1/embeddings";
+const OPENROUTER_SYSTEM_ONE_URL: &str = "https://openrouter.ai/api/v1/systemone";
 
 // Plain completion stays for smoke checks; gateway conversations use the
 // bounded tool-calling method below. Neither path streams.
@@ -36,10 +38,33 @@ pub trait EmbeddingClient: Send + Sync {
     fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f64>>, Box<dyn Error + Send + Sync>>;
 }
 
+// A decision model answers a typed question with probabilities instead of
+// writing text, so it cannot invent a note: `choose` returns one of the option
+// labels it was given. Its confidence is deliberately not returned -- on Jev it
+// sits near 1.0 whether the pick is right or wrong -- and stays in the log.
+pub trait DecisionClient: Send + Sync {
+    fn choose(
+        &self,
+        state: &str,
+        instructions: &str,
+        options: &[(String, String)],
+    ) -> Result<String, Box<dyn Error + Send + Sync>>;
+
+    fn yes_probability(
+        &self,
+        state: &str,
+        instructions: &serde_json::Value,
+    ) -> Result<f64, Box<dyn Error + Send + Sync>>;
+}
+
 pub fn new_chat_client(api_key: String, model: String) -> impl ChatClient {
     chat::OpenRouterChatClient::new(api_key, model)
 }
 
 pub fn new_embed_client(api_key: String, model: String) -> impl EmbeddingClient {
     embed::OpenRouterEmbedClient::new(api_key, model)
+}
+
+pub fn new_decision_client(api_key: String, model: String) -> impl DecisionClient {
+    jev::OpenRouterJevClient::new(api_key, model)
 }

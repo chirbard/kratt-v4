@@ -1,4 +1,5 @@
 mod backlinks;
+mod find;
 mod format;
 #[cfg(test)]
 mod test_support;
@@ -13,6 +14,7 @@ use crate::api::EmbeddingClient;
 use crate::config::Config;
 use crate::vault;
 
+pub use find::{find, render_found};
 pub use format::{render_note, render_results};
 
 // How much of a note's body the read tool returns. Notes are not chunked, so a

@@ -32,12 +32,11 @@ type MainResult<Output> = Result<Output, Box<dyn Error + Send + Sync>>;
 // follow wikilinks from, few enough that the whole result set stays readable.
 const SEARCH_LIMIT: usize = 8;
 
-// `kratt-v4` prints the resolved wiring and nothing else -- it stays free of
-// network calls so it is worth running to check config. `--smoke` makes one
+// `kratt-v4` with no flag indexes the vault and runs the Telegram gateway.
+// Each flag instead runs one piece on its own and exits: `--smoke` makes one
 // live chat and one live embedding call; `--index` rebuilds the vault index;
-// `--search <query>`, `--read <path>` and `--recent [days]` exercise the
-// retrieval the model will use, printing exactly what it would be handed. Indexing moves to startup in
-// step 3, once there is a gateway to start.
+// `--search <query>`, `--read <path>`, `--recent [days]` and
+// `--find <description>` print exactly what the model would be handed.
 fn main() -> MainResult<()> {
     let _ = dotenvy::dotenv();
     let config = Config::from_env()?;
@@ -51,6 +50,7 @@ fn main() -> MainResult<()> {
             "--search" => return run_search(&config, rest_of(&arguments, index + 1)),
             "--read" => return run_read(&config, rest_of(&arguments, index + 1)),
             "--recent" => return run_recent(&config, rest_of(&arguments, index + 1)),
+            "--find" => return run_find(&config, rest_of(&arguments, index + 1)),
             _ => index += 1,
         }
     }
@@ -83,6 +83,26 @@ fn run_search(config: &Config, query: String) -> MainResult<()> {
     );
     let hits = retrieve::search(config, &client, &query, SEARCH_LIMIT)?;
     println!("{}", retrieve::render_results(&query, &hits));
+    Ok(())
+}
+
+// `--find <description>` names the one note that matches, or says none does:
+// cosine shortlists, Jev picks. Prints the shortlist too, so a miss shows
+// whether cosine never found the note or Jev chose wrongly.
+fn run_find(config: &Config, description: String) -> MainResult<()> {
+    if description.is_empty() {
+        return Err("usage: kratt-v4 --find <description>".into());
+    }
+    let embed = api::new_embed_client(
+        config.openrouter_api_key.clone(),
+        config.embed_model.clone(),
+    );
+    let decider = api::new_decision_client(
+        config.openrouter_api_key.clone(),
+        config.jev_model.clone(),
+    );
+    let found = retrieve::find(config, &embed, &decider, &description)?;
+    println!("{}", retrieve::render_found(&found));
     Ok(())
 }
 

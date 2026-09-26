@@ -53,3 +53,28 @@ fn a_failed_call_records_the_error_beside_its_prompt() {
 fn indent_keeps_multi_line_content_readable() {
     assert_eq!(indent("one\ntwo"), "    one\n    two\n");
 }
+
+// A Jev call has no chat messages; without its own rendering the transcript
+// showed an empty reply, hiding exactly which notes it chose between.
+#[test]
+fn a_decision_call_shows_state_every_option_and_the_answer() {
+    let request = json!({
+        "model": "typesafe/jev-1.13",
+        "state": "the trip where I decided not to rent a car",
+        "questions": {"decision": {"type": "choice", "instructions": "Which note?",
+            "criteria": {"n1": "notes/Välismaa/roadtrip.md\n\nno car", "none": "None of the notes"}}}
+    });
+    let response = json!({
+        "answers": {"decision": {"type": "choice", "choice": "n1", "confidence": 0.97}},
+        "usage": {"input_tokens": 900}
+    });
+    let summary = call_summary(4, &request, &Ok(response), 470);
+    assert!(summary.contains("-- state"));
+    assert!(summary.contains("decided not to rent a car"));
+    assert!(summary.contains("-- question decision (choice)"));
+    assert!(summary.contains("[n1]"));
+    assert!(summary.contains("notes/Välismaa/roadtrip.md"));
+    assert!(summary.contains("[none]"));
+    assert!(summary.contains("\"choice\":\"n1\""));
+    assert!(summary.contains("input_tokens"));
+}

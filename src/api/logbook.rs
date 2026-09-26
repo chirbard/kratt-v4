@@ -96,8 +96,38 @@ fn call_summary(
             summary.push_str(&render_message(message));
         }
     }
+    if let Some(questions) = request["questions"].as_object() {
+        summary.push_str(&render_decision_request(&request["state"], questions));
+    }
     summary.push_str(&render_outcome(outcome));
     summary
+}
+
+// Decision-model calls (Jev) carry a state and typed questions instead of
+// chat messages. Every option is printed in full: when a pick is wrong, the
+// question is always which notes it was choosing between.
+fn render_decision_request(state: &Value, questions: &serde_json::Map<String, Value>) -> String {
+    let mut rendered = format!("\n-- state\n{}", indent(&text_of(state)));
+    for (name, question) in questions {
+        rendered.push_str(&format!(
+            "\n-- question {name} ({})\n{}",
+            question["type"].as_str().unwrap_or("?"),
+            indent(&text_of(&question["instructions"]))
+        ));
+        if let Some(criteria) = question["criteria"].as_object() {
+            for (label, description) in criteria {
+                rendered.push_str(&format!("    [{label}]\n{}", indent(&indent(&text_of(description)))));
+            }
+        }
+    }
+    rendered
+}
+
+fn text_of(value: &Value) -> String {
+    match value.as_str() {
+        Some(text) => text.to_string(),
+        None => value.to_string(),
+    }
 }
 
 fn render_message(message: &Value) -> String {
@@ -124,6 +154,9 @@ fn render_outcome(outcome: &Result<Value, String>) -> String {
         Ok(response) => response,
         Err(failure) => return format!("\n-- ERROR\n{}", indent(failure)),
     };
+    if let Some(answers) = response["answers"].as_object() {
+        return render_decision_answers(answers, response);
+    }
     let message = &response["choices"][0]["message"];
     let mut rendered = String::from("\n-- reply\n");
     if let Some(content) = message["content"].as_str() {
@@ -137,6 +170,17 @@ fn render_outcome(outcome: &Result<Value, String>) -> String {
                 call["function"]["arguments"].as_str().unwrap_or("")
             ));
         }
+    }
+    if let Some(usage) = response.get("usage") {
+        rendered.push_str(&format!("    [usage {usage}]\n"));
+    }
+    rendered
+}
+
+fn render_decision_answers(answers: &serde_json::Map<String, Value>, response: &Value) -> String {
+    let mut rendered = String::from("\n-- answers\n");
+    for (name, answer) in answers {
+        rendered.push_str(&format!("    {name}: {answer}\n"));
     }
     if let Some(usage) = response.get("usage") {
         rendered.push_str(&format!("    [usage {usage}]\n"));

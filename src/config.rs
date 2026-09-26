@@ -1,5 +1,10 @@
 use std::error::Error;
 
+// Pinned, not the moving `~typesafe/jev-latest` alias: every measurement in
+// the roadmap was taken on 1.13, and a silent model change would invalidate
+// them without anyone noticing.
+const DEFAULT_JEV_MODEL: &str = "typesafe/jev-1.13";
+
 // Every setting the app needs, resolved once at startup from the environment
 // (.env is loaded by dotenvy first). The vault is resolved ONLY from
 // VAULT_PATH — never through the repo's `roadmap` symlink, so vault access
@@ -8,6 +13,7 @@ pub struct Config {
     pub openrouter_api_key: String,
     pub chat_model: String,
     pub embed_model: String,
+    pub jev_model: String,
     pub telegram_bot_token: String,
     pub telegram_allowed_chat_ids: Vec<i64>,
     pub vault_path: String,
@@ -20,6 +26,7 @@ impl Config {
             openrouter_api_key: required("OPENROUTER_API_KEY")?,
             chat_model: required("CHAT_MODEL")?,
             embed_model: required("EMBED_MODEL")?,
+            jev_model: optional("JEV_MODEL", DEFAULT_JEV_MODEL),
             telegram_bot_token: required("TELEGRAM_BOT_TOKEN")?,
             telegram_allowed_chat_ids: parse_chat_ids(&allowed)?,
             vault_path: required("VAULT_PATH")?,
@@ -48,6 +55,15 @@ fn required(key: &str) -> Result<String, Box<dyn Error + Send + Sync>> {
         return Err(format!("env var {key} is empty (see .env.example)").into());
     }
     Ok(value)
+}
+
+// Optional so an existing .env keeps working when a new setting appears -- a
+// new required variable would take down a deployed bot on its next restart.
+fn optional(key: &str, default: &str) -> String {
+    match std::env::var(key) {
+        Ok(value) if !value.trim().is_empty() => value,
+        _ => default.to_string(),
+    }
 }
 
 #[cfg(test)]
