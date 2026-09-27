@@ -5,6 +5,11 @@ Reads an Obsidian vault and answers questions over it through a Telegram bot.
 the design notes, the build state, and the hazards this vault actually
 produces. Read the relevant ones before any judgement call.
 
+The code's own map is `src/main.rs`: one commented line per module, then the
+`MODES` table that `main` dispatches on and `--help` prints. A new mode is a
+row in that table, and a new module gets its one-line comment where it is
+declared. Keep it that way; it is what makes the README unnecessary.
+
 ## Code rules
 
 - `cargo clippy` must pass clean — no warnings, and **no `#[allow]` escapes**.
