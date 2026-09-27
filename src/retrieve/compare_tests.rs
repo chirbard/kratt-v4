@@ -21,6 +21,20 @@ impl DecisionClient for KeywordDecider {
         Ok(0.5)
     }
 
+    // Prefers whichever option mentions "portugal"; otherwise always answers
+    // "a", so swapping the order makes it contradict itself on those pairs.
+    fn choose_many(&self, _state: &str, questions: &[ChoiceQuestion]) -> Result<Costed<Vec<String>>, Box<dyn Error + Send + Sync>> {
+        if let Ok(mut count) = self.requests.lock() {
+            *count += 1;
+        }
+        let mut labels = Vec::new();
+        for question in questions {
+            let second_wins = question.options[1].1.contains("portugal") && !question.options[0].1.contains("portugal");
+            labels.push(String::from(if second_wins { "b" } else { "a" }));
+        }
+        Ok(Costed { value: labels, cost: Some(0.001) })
+    }
+
     fn yes_probabilities(&self, _state: &str, instructions: &[Value]) -> Result<Costed<Vec<f64>>, Box<dyn Error + Send + Sync>> {
         if let Ok(mut count) = self.requests.lock() {
             *count += 1;
@@ -77,7 +91,7 @@ fn parallel_scoring_sends_one_request_per_batch_and_keeps_scores_on_their_notes(
     let batches = vec![(0, 1), (1, 2), (2, 3)];
     let results = score_in_parallel(&decider, "trip", &candidates, &batches);
     assert_eq!(request_count(&decider), 3);
-    let mut listing = Listing { title: String::new(), entries: Vec::new(), cost: Some(0.0), millis: 0, requests: 3, unscored: 0 };
+    let mut listing = Listing { title: String::new(), entries: Vec::new(), cost: Some(0.0), millis: 0, requests: 3, unscored: 0, remarks: Vec::new() };
     for result in &results {
         merge_result(&mut listing, &candidates, result);
         listing.cost = add_cost(listing.cost, result.cost);
@@ -96,7 +110,7 @@ fn a_failed_request_costs_its_notes_not_the_comparison() {
     let decider = KeywordDecider { requests: Mutex::new(0) };
     let candidates = vec![candidate("notes/portugal.md", 5), candidate("notes/broken.md", 5)];
     let results = score_in_parallel(&decider, "trip", &candidates, &[(0, 1), (1, 2)]);
-    let mut listing = Listing { title: String::new(), entries: Vec::new(), cost: Some(0.0), millis: 0, requests: 2, unscored: 0 };
+    let mut listing = Listing { title: String::new(), entries: Vec::new(), cost: Some(0.0), millis: 0, requests: 2, unscored: 0, remarks: Vec::new() };
     for result in &results {
         merge_result(&mut listing, &candidates, result);
         listing.cost = add_cost(listing.cost, result.cost);
@@ -114,9 +128,7 @@ fn unknown_cost_stays_unknown() {
     assert!(matches!(add_cost(Some(0.1), Some(0.2)), Some(total) if (total - 0.3).abs() < 1e-9));
 }
 
-// The mark is what the pure scan is for: a note cosine never shortlisted.
-#[test]
-fn render_marks_notes_that_cosine_never_shortlisted() {
+fn sample_render() -> String {
     let rag = Listing {
         title: String::from("RAG"),
         entries: vec![(0.3, String::from("notes/norra.md"))],
@@ -124,6 +136,7 @@ fn render_marks_notes_that_cosine_never_shortlisted() {
         millis: 310,
         requests: 1,
         unscored: 0,
+        remarks: Vec::new(),
     };
     let pure = Listing {
         title: String::from("Pure Jev"),
@@ -132,14 +145,27 @@ fn render_marks_notes_that_cosine_never_shortlisted() {
         millis: 1900,
         requests: 41,
         unscored: 3,
+        remarks: vec![String::from("5 of 45 pairs got a different winner when the order was swapped")],
     };
-    let rendered = render_comparison("company with vector search", &[rag, pure]);
+    render_comparison("company with vector search", &[rag, pure])
+}
+
+#[test]
+fn render_shows_time_cost_requests_and_remarks_per_list() {
+    let rendered = sample_render();
     assert!(rendered.contains("0.31 s"));
     assert!(rendered.contains("1.90 s"));
     assert!(rendered.contains("cost unknown"));
     assert!(rendered.contains("41 requests"));
     assert!(rendered.contains("1 request\n"));
     assert!(rendered.contains("3 notes unscored"));
+    assert!(rendered.contains("5 of 45 pairs got a different winner"));
+}
+
+// The mark is what the pure scan is for: a note cosine never shortlisted.
+#[test]
+fn render_marks_notes_that_cosine_never_shortlisted() {
+    let rendered = sample_render();
     assert!(rendered.contains("notes/Olecus.md   <- not in RAG top 10"));
     assert!(!rendered.contains("notes/norra.md   <-"));
 }
@@ -149,4 +175,64 @@ fn a_tiny_cost_is_shown_as_below_precision_not_as_zero() {
     assert_eq!(cost_text(Some(0.000_000_008)), "<$0.000001");
     assert_eq!(cost_text(Some(0.000_075)), "$0.000075");
     assert_eq!(cost_text(None), "cost unknown");
+}
+
+fn listing_of(paths: &[&str]) -> Listing {
+    let mut entries = Vec::new();
+    for path in paths {
+        entries.push((0.5, path.to_string()));
+    }
+    Listing { title: String::new(), entries, cost: None, millis: 0, requests: 1, unscored: 0, remarks: Vec::new() }
+}
+
+#[test]
+fn every_pair_is_asked_both_ways_adjacently() {
+    assert_eq!(ordered_pairs(3), vec![(0, 1), (1, 0), (0, 2), (2, 0), (1, 2), (2, 1)]);
+    assert!(ordered_pairs(1).is_empty());
+}
+
+#[test]
+fn the_pool_is_both_top_lists_without_repeats() {
+    let rag = listing_of(&["notes/a.md", "notes/b.md"]);
+    let pure = listing_of(&["notes/b.md", "notes/c.md"]);
+    assert_eq!(pool_paths(&rag, &pure), vec!["notes/a.md", "notes/b.md", "notes/c.md"]);
+}
+
+// A consistent winner is counted once per ordering; a judge that always says
+// "a" wins each pair once and contradicts itself on every pair.
+#[test]
+fn wins_and_self_contradictions_are_counted_per_pair() {
+    let pairs = ordered_pairs(2);
+    let mut tally = Tally { wins: vec![0, 0], contradictions: 0, both_answered: 0, unanswered: 0, cost: Some(0.0) };
+    count_wins(&mut tally, &[Some(1), Some(1)]);
+    assert_eq!(tally.wins, vec![0, 2]);
+    assert_eq!(tally.contradictions, 0);
+    let mut flip = Tally { wins: vec![0, 0], contradictions: 0, both_answered: 0, unanswered: 0, cost: Some(0.0) };
+    let mut winners = vec![None; pairs.len()];
+    record_winners(&mut winners, &pairs, (0, 2), &[String::from("a"), String::from("a")]);
+    count_wins(&mut flip, &winners);
+    assert_eq!(flip.wins, vec![1, 1]);
+    assert_eq!(flip.contradictions, 1);
+    assert_eq!(flip.both_answered, 1);
+}
+
+// End to end with the fake judge: the "portugal" note wins every comparison it
+// is in, whichever side it is shown on, and ends on top with a full score.
+#[test]
+fn head_to_head_ranks_the_note_that_wins_its_comparisons_first() {
+    let decider = KeywordDecider { requests: Mutex::new(0) };
+    let candidates = vec![candidate("notes/norra.md", 5), candidate("notes/portugal.md", 5), candidate("notes/ema.md", 5)];
+    let pairs = ordered_pairs(candidates.len());
+    let questions = pair_questions(&candidates, &pairs);
+    let ranges = pack_by_size(&question_sizes(&questions), 100);
+    let finished = in_parallel(&ranges, &|range| decider.choose_many("trip", &questions[range.0..range.1]));
+    let tally = tally(&pairs, &finished, candidates.len());
+    let listing = head_to_head_listing(&candidates, &tally, ranges.len());
+    assert_eq!(listing.entries[0].1, "notes/portugal.md");
+    assert!((listing.entries[0].0 - 1.0).abs() < 1e-9);
+    // norra vs ema has no portugal: the fake always answers "a", so that one
+    // pair contradicts itself when swapped.
+    assert_eq!(tally.contradictions, 1);
+    assert_eq!(tally.both_answered, 3);
+    assert!(listing.cost.is_some());
 }

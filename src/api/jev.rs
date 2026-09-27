@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use reqwest::blocking::Client;
 use serde_json::{Map, Value};
 
-use super::{Costed, DecisionClient, OPENROUTER_SYSTEM_ONE_URL};
+use super::{ChoiceQuestion, Costed, DecisionClient, OPENROUTER_SYSTEM_ONE_URL};
 
 // Every request carries exactly one question, always under this name, so the
 // answer is found in the same place every time.
@@ -74,6 +74,18 @@ impl DecisionClient for OpenRouterJevClient {
             cost: response["usage"]["cost"].as_f64(),
         })
     }
+
+    fn choose_many(
+        &self,
+        state: &str,
+        questions: &[ChoiceQuestion],
+    ) -> Result<Costed<Vec<String>>, Box<dyn Error + Send + Sync>> {
+        let response = self.post(&choice_batch_body(&self.model, state, questions))?;
+        Ok(Costed {
+            value: parse_choice_batch(&response, questions.len())?,
+            cost: response["usage"]["cost"].as_f64(),
+        })
+    }
 }
 
 fn send_decision(api_key: &str, body: &Value) -> Result<Value, Box<dyn Error + Send + Sync>> {
@@ -106,6 +118,17 @@ fn batch_body(model: &str, state: &str, instructions: &[Value]) -> Value {
         index += 1;
     }
     body_with_questions(model, state, questions)
+}
+
+fn choice_batch_body(model: &str, state: &str, questions: &[ChoiceQuestion]) -> Value {
+    let mut batch = Map::new();
+    let mut index = 0usize;
+    while index < questions.len() {
+        let question = &questions[index];
+        batch.insert(batch_name(index), choice_question(&question.instructions, &question.options));
+        index += 1;
+    }
+    body_with_questions(model, state, batch)
 }
 
 // Answers come back keyed by question name, so the name carries the position.
@@ -159,6 +182,20 @@ fn parse_batch(response: &Value, count: usize) -> Result<Vec<f64>, Box<dyn Error
         index += 1;
     }
     Ok(probabilities)
+}
+
+fn parse_choice_batch(response: &Value, count: usize) -> Result<Vec<String>, Box<dyn Error + Send + Sync>> {
+    let mut labels = Vec::new();
+    let mut index = 0usize;
+    while index < count {
+        let name = batch_name(index);
+        match response["answers"][name.as_str()]["choice"].as_str() {
+            Some(label) => labels.push(label.to_string()),
+            None => return Err(format!("choice answer {name} missing in {response}").into()),
+        }
+        index += 1;
+    }
+    Ok(labels)
 }
 
 fn parse_noul(response: &Value) -> Result<f64, Box<dyn Error + Send + Sync>> {

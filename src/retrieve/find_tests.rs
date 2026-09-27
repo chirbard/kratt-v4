@@ -57,6 +57,10 @@ impl DecisionClient for FakeDecider {
         }
     }
 
+    fn choose_many(&self, _state: &str, _questions: &[crate::api::ChoiceQuestion]) -> Result<crate::api::Costed<Vec<String>>, Box<dyn Error + Send + Sync>> {
+        Err("not used by find".into())
+    }
+
     fn yes_probabilities(&self, _state: &str, _instructions: &[Value]) -> Result<crate::api::Costed<Vec<f64>>, Box<dyn Error + Send + Sync>> {
         match &self.ranking {
             Some(scores) => Ok(crate::api::Costed { value: scores.clone(), cost: Some(0.0001) }),

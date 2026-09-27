@@ -60,6 +60,12 @@ pub trait EmbeddingClient: Send + Sync {
 // writing text, so it cannot invent a note: `choose` returns one of the option
 // labels it was given. Its confidence is deliberately not returned -- on Jev it
 // sits near 1.0 whether the pick is right or wrong -- and stays in the log.
+// One multiple-choice question: labels mapped to what each option says.
+pub struct ChoiceQuestion {
+    pub instructions: String,
+    pub options: Vec<(String, String)>,
+}
+
 pub trait DecisionClient: Send + Sync {
     fn choose(
         &self,
@@ -82,6 +88,14 @@ pub trait DecisionClient: Send + Sync {
         state: &str,
         instructions: &[serde_json::Value],
     ) -> Result<Costed<Vec<f64>>, Box<dyn Error + Send + Sync>>;
+
+    // Many choice questions about one state, in one call, each judged on its
+    // own. Returns the chosen label per question, in order.
+    fn choose_many(
+        &self,
+        state: &str,
+        questions: &[ChoiceQuestion],
+    ) -> Result<Costed<Vec<String>>, Box<dyn Error + Send + Sync>>;
 }
 
 pub fn new_chat_client(api_key: String, model: String) -> impl ChatClient {

@@ -5,7 +5,7 @@ use std::time::Instant;
 use turso::Connection;
 
 use super::find::{self, Candidate};
-use crate::api::{Costed, DecisionClient, EmbeddingClient};
+use crate::api::{ChoiceQuestion, Costed, DecisionClient, EmbeddingClient};
 use crate::config::Config;
 
 // An experiment, not the product path: --find stays the cheap everyday search.
@@ -29,6 +29,9 @@ pub struct Listing {
     pub millis: u128,
     pub requests: usize,
     pub unscored: usize,
+    // Extra lines worth reading under the header, e.g. how often Jev
+    // contradicted itself.
+    pub remarks: Vec<String>,
 }
 
 pub fn compare(
@@ -43,7 +46,8 @@ pub fn compare(
     let first = rag_listing(&rag, rag_millis);
     let second = rag_plus_jev(config, decider, description, &rag, rag_millis);
     let third = pure_jev(config, decider, description)?;
-    Ok(vec![first, second, third])
+    let fourth = head_to_head(config, decider, description, &first, &third);
+    Ok(vec![first, second, third, fourth])
 }
 
 fn rag_listing(rag: &Costed<Vec<super::Hit>>, millis: u128) -> Listing {
@@ -58,6 +62,7 @@ fn rag_listing(rag: &Costed<Vec<super::Hit>>, millis: u128) -> Listing {
         millis,
         requests: 1,
         unscored: 0,
+        remarks: Vec::new(),
     }
 }
 
@@ -80,6 +85,7 @@ fn rag_plus_jev(
         millis: 0,
         requests: 2,
         unscored: 0,
+        remarks: Vec::new(),
     };
     merge_result(&mut listing, &candidates, &result);
     listing.cost = add_cost(rag.cost, result.cost);
@@ -109,6 +115,7 @@ fn pure_jev(
         millis: 0,
         requests: batches.len(),
         unscored: 0,
+        remarks: Vec::new(),
     };
     for result in &results {
         merge_result(&mut listing, &candidates, result);
@@ -119,14 +126,204 @@ fn pure_jev(
     Ok(listing)
 }
 
+// Relative instead of absolute. Asked "is this note about X?" on its own, Jev
+// scored every real note near 0.5 -- nothing to measure against. Asked which of
+// two fits better, it has a reference. Each pair is asked both ways round, which
+// cancels any preference for the first option and counts how often Jev
+// contradicts itself: a direct measure of how much of the order is noise.
+const PAIR_TASK: &str =
+    "The user is searching their notes. Which of these two notes is more about what the user asks?";
+
+type Answers = Result<Costed<Vec<String>>, Box<dyn Error + Send + Sync>>;
+
+fn head_to_head(
+    config: &Config,
+    decider: &dyn DecisionClient,
+    description: &str,
+    rag: &Listing,
+    pure: &Listing,
+) -> Listing {
+    let started = Instant::now();
+    let candidates = load_paths(config, &pool_paths(rag, pure));
+    let pairs = ordered_pairs(candidates.len());
+    let questions = pair_questions(&candidates, &pairs);
+    let ranges = pack_by_size(&question_sizes(&questions), BATCH_CHAR_BUDGET);
+    let finished = in_parallel(&ranges, &|range| {
+        decider.choose_many(description, &questions[range.0..range.1])
+    });
+    let tally = tally(&pairs, &finished, candidates.len());
+    let mut listing = head_to_head_listing(&candidates, &tally, ranges.len());
+    listing.millis = started.elapsed().as_millis();
+    listing
+}
+
+// Both top 10s, RAG first, without repeats: reranking can only reorder what is
+// in the pool, and pure Jev's top 10 alone was mostly near-0.5 noise.
+fn pool_paths(rag: &Listing, pure: &Listing) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut paths = Vec::new();
+    for listing in [rag, pure] {
+        let mut index = 0usize;
+        while index < listing.entries.len() && index < SHOWN {
+            let path = &listing.entries[index].1;
+            if seen.insert(path.clone()) {
+                paths.push(path.clone());
+            }
+            index += 1;
+        }
+    }
+    paths
+}
+
+// Every unordered pair, asked as (i, j) and then (j, i), always adjacent.
+fn ordered_pairs(count: usize) -> Vec<(usize, usize)> {
+    let mut pairs = Vec::new();
+    let mut first = 0usize;
+    while first < count {
+        let mut second = first + 1;
+        while second < count {
+            pairs.push((first, second));
+            pairs.push((second, first));
+            second += 1;
+        }
+        first += 1;
+    }
+    pairs
+}
+
+fn pair_questions(candidates: &[Candidate], pairs: &[(usize, usize)]) -> Vec<ChoiceQuestion> {
+    let mut questions = Vec::new();
+    for (first, second) in pairs {
+        questions.push(ChoiceQuestion {
+            instructions: PAIR_TASK.to_string(),
+            options: vec![
+                (String::from("a"), find::note_text(&candidates[*first])),
+                (String::from("b"), find::note_text(&candidates[*second])),
+            ],
+        });
+    }
+    questions
+}
+
+fn question_sizes(questions: &[ChoiceQuestion]) -> Vec<usize> {
+    let mut sizes = Vec::new();
+    for question in questions {
+        let mut size = question.instructions.chars().count();
+        for (_, text) in &question.options {
+            size += text.chars().count();
+        }
+        sizes.push(size);
+    }
+    sizes
+}
+
+struct Tally {
+    wins: Vec<usize>,
+    contradictions: usize,
+    both_answered: usize,
+    unanswered: usize,
+    cost: Option<f64>,
+}
+
+fn tally(pairs: &[(usize, usize)], finished: &[((usize, usize), Option<Answers>)], count: usize) -> Tally {
+    let mut winners: Vec<Option<usize>> = vec![None; pairs.len()];
+    let mut tally = Tally { wins: vec![0; count], contradictions: 0, both_answered: 0, unanswered: 0, cost: Some(0.0) };
+    for (range, outcome) in finished {
+        match outcome {
+            Some(Ok(answers)) if answers.value.len() == range.1 - range.0 => {
+                record_winners(&mut winners, pairs, *range, &answers.value);
+                tally.cost = add_cost(tally.cost, answers.cost);
+            }
+            Some(Err(err)) => {
+                eprintln!("compare: comparisons {}..{} failed: {err}", range.0, range.1);
+                tally.unanswered += range.1 - range.0;
+                tally.cost = None;
+            }
+            _ => {
+                tally.unanswered += range.1 - range.0;
+                tally.cost = None;
+            }
+        }
+    }
+    count_wins(&mut tally, &winners);
+    tally
+}
+
+fn record_winners(winners: &mut [Option<usize>], pairs: &[(usize, usize)], range: (usize, usize), labels: &[String]) {
+    let mut index = range.0;
+    while index < range.1 {
+        let (first, second) = pairs[index];
+        winners[index] = match labels[index - range.0].as_str() {
+            "a" => Some(first),
+            "b" => Some(second),
+            _ => None,
+        };
+        index += 1;
+    }
+}
+
+// Adjacent questions are the same pair both ways round; a consistent judge
+// picks the same note in both.
+fn count_wins(tally: &mut Tally, winners: &[Option<usize>]) {
+    for winner in winners.iter().flatten() {
+        tally.wins[*winner] += 1;
+    }
+    let mut index = 0usize;
+    while index + 1 < winners.len() {
+        if let (Some(first), Some(second)) = (winners[index], winners[index + 1]) {
+            tally.both_answered += 1;
+            if first != second {
+                tally.contradictions += 1;
+            }
+        }
+        index += 2;
+    }
+}
+
+fn head_to_head_listing(candidates: &[Candidate], tally: &Tally, requests: usize) -> Listing {
+    let comparisons_each = 2 * candidates.len().saturating_sub(1);
+    let mut entries = Vec::new();
+    let mut index = 0usize;
+    while index < candidates.len() && comparisons_each > 0 {
+        let share = tally.wins[index] as f64 / comparisons_each as f64;
+        entries.push((share, candidates[index].path.clone()));
+        index += 1;
+    }
+    sort_best_first(&mut entries);
+    let mut remarks = vec![
+        format!("score = share of its {comparisons_each} comparisons won"),
+        format!(
+            "{} of {} pairs got a different winner when the order was swapped",
+            tally.contradictions, tally.both_answered
+        ),
+        String::from("time and cost are this step only, on top of the lists above"),
+    ];
+    if tally.unanswered > 0 {
+        remarks.push(format!("{} comparisons unanswered -- a request failed, see the log", tally.unanswered));
+    }
+    Listing {
+        title: format!("Head to head -- RAG top 10 + pure Jev top 10 ({} notes), every pair both ways", candidates.len()),
+        entries,
+        cost: tally.cost,
+        millis: 0,
+        requests,
+        unscored: 0,
+        remarks,
+    }
+}
+
 fn load_every_note(
     config: &Config,
     connection: &Connection,
 ) -> Result<Vec<Candidate>, Box<dyn Error + Send + Sync>> {
     let paths = all_note_paths(connection)?;
+    Ok(load_paths(config, &paths))
+}
+
+fn load_paths(config: &Config, paths: &[String]) -> Vec<Candidate> {
     let mut candidates = Vec::new();
     for path in paths {
-        match super::read(config, &path) {
+        match super::read(config, path) {
             Ok(note) => candidates.push(Candidate {
                 path: note.path,
                 excerpt: find::excerpt(&note.body),
@@ -135,7 +332,7 @@ fn load_every_note(
             Err(err) => eprintln!("compare: skipping {path}: {err}"),
         }
     }
-    Ok(candidates)
+    candidates
 }
 
 fn all_note_paths(connection: &Connection) -> Result<Vec<String>, Box<dyn Error + Send + Sync>> {
@@ -153,12 +350,20 @@ fn all_note_paths(connection: &Connection) -> Result<Vec<String>, Box<dyn Error 
 // questions stay under the character budget. A single note never exceeds it,
 // because excerpts are capped far below.
 fn pack_batches(candidates: &[Candidate], budget: usize) -> Vec<(usize, usize)> {
+    let mut sizes = Vec::new();
+    for candidate in candidates {
+        sizes.push(find::question_chars(candidate));
+    }
+    pack_by_size(&sizes, budget)
+}
+
+fn pack_by_size(sizes: &[usize], budget: usize) -> Vec<(usize, usize)> {
     let mut batches = Vec::new();
     let mut start = 0usize;
     let mut used = 0usize;
     let mut index = 0usize;
-    while index < candidates.len() {
-        let size = find::question_chars(&candidates[index]);
+    while index < sizes.len() {
+        let size = sizes[index];
         if index > start && used + size > budget {
             batches.push((start, index));
             start = index;
@@ -167,8 +372,8 @@ fn pack_batches(candidates: &[Candidate], budget: usize) -> Vec<(usize, usize)> 
         used += size;
         index += 1;
     }
-    if start < candidates.len() {
-        batches.push((start, candidates.len()));
+    if start < sizes.len() {
+        batches.push((start, sizes.len()));
     }
     batches
 }
@@ -187,20 +392,37 @@ fn score_in_parallel(
     candidates: &[Candidate],
     batches: &[(usize, usize)],
 ) -> Vec<BatchResult> {
+    let finished = in_parallel(batches, &|range| score_range(decider, description, candidates, range));
+    let mut results = Vec::new();
+    for (range, outcome) in finished {
+        match outcome {
+            Some(result) => results.push(result),
+            None => results.push(BatchResult { range, scores: None, cost: None }),
+        }
+    }
+    results
+}
+
+// Every range on its own thread, all at once, so the work takes as long as its
+// slowest request. `None` marks a range whose thread panicked.
+fn in_parallel<T: Send>(
+    ranges: &[(usize, usize)],
+    work: &(dyn Fn((usize, usize)) -> T + Sync),
+) -> Vec<((usize, usize), Option<T>)> {
     std::thread::scope(|scope| {
         let mut handles = Vec::new();
-        for batch in batches {
-            let range = *batch;
-            handles.push((range, scope.spawn(move || score_range(decider, description, candidates, range))));
+        for range in ranges {
+            let range = *range;
+            handles.push((range, scope.spawn(move || work(range))));
         }
-        let mut results = Vec::new();
+        let mut finished = Vec::new();
         for (range, handle) in handles {
             match handle.join() {
-                Ok(result) => results.push(result),
-                Err(_) => results.push(BatchResult { range, scores: None, cost: None }),
+                Ok(value) => finished.push((range, Some(value))),
+                Err(_) => finished.push((range, None)),
             }
         }
-        results
+        finished
     })
 }
 
@@ -277,6 +499,9 @@ fn render_listing(listing: &Listing, in_rag: &HashSet<String>) -> String {
     );
     if listing.unscored > 0 {
         out.push_str(&format!("  {} notes unscored -- a request failed, see the log\n", listing.unscored));
+    }
+    for remark in &listing.remarks {
+        out.push_str(&format!("  {remark}\n"));
     }
     let mut index = 0usize;
     while index < listing.entries.len() && index < SHOWN {

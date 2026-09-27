@@ -140,7 +140,7 @@ pub(super) fn score_notes(
 
 // How a note is shown to Jev everywhere: path first, because in Obsidian the
 // title is the filename and many notes have no `# Title` heading.
-fn note_text(candidate: &Candidate) -> String {
+pub(super) fn note_text(candidate: &Candidate) -> String {
     format!("{}\n\n{}", candidate.path, candidate.excerpt)
 }
 

@@ -85,3 +85,28 @@ fn a_batch_response_parses_back_into_question_order() {
     }
     assert!(parse_batch(&response, 3).is_err());
 }
+
+#[test]
+fn a_choice_batch_carries_each_questions_own_options() {
+    let questions = vec![
+        ChoiceQuestion { instructions: String::from("Which is more relevant?"), options: vec![(String::from("a"), String::from("first")), (String::from("b"), String::from("second"))] },
+        ChoiceQuestion { instructions: String::from("Which is more relevant?"), options: vec![(String::from("a"), String::from("second")), (String::from("b"), String::from("first"))] },
+    ];
+    let body = choice_batch_body("typesafe/jev-1.13", "query", &questions);
+    assert_eq!(body["questions"]["q1"]["type"], "choice");
+    assert_eq!(body["questions"]["q1"]["criteria"]["a"], "first");
+    assert_eq!(body["questions"]["q2"]["criteria"]["a"], "second");
+}
+
+#[test]
+fn a_choice_batch_response_parses_back_into_question_order() {
+    let response = json!({"answers": {
+        "q2": {"type": "choice", "choice": "b"},
+        "q1": {"type": "choice", "choice": "a"}
+    }});
+    match parse_choice_batch(&response, 2) {
+        Ok(labels) => assert_eq!(labels, vec![String::from("a"), String::from("b")]),
+        Err(err) => panic!("parse_choice_batch: {err}"),
+    }
+    assert!(parse_choice_batch(&response, 3).is_err());
+}
