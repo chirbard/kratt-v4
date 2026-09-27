@@ -57,9 +57,9 @@ impl DecisionClient for FakeDecider {
         }
     }
 
-    fn yes_probabilities(&self, _state: &str, _instructions: &[Value]) -> Result<Vec<f64>, Box<dyn Error + Send + Sync>> {
+    fn yes_probabilities(&self, _state: &str, _instructions: &[Value]) -> Result<crate::api::Costed<Vec<f64>>, Box<dyn Error + Send + Sync>> {
         match &self.ranking {
-            Some(scores) => Ok(scores.clone()),
+            Some(scores) => Ok(crate::api::Costed { value: scores.clone(), cost: Some(0.0001) }),
             None => Err("ranking offline".into()),
         }
     }

@@ -36,7 +36,8 @@ const SEARCH_LIMIT: usize = 8;
 // Each flag instead runs one piece on its own and exits: `--smoke` makes one
 // live chat and one live embedding call; `--index` rebuilds the vault index;
 // `--search <query>`, `--read <path>`, `--recent [days]` and
-// `--find <description>` print exactly what the model would be handed.
+// `--find <description>` print exactly what the model would be handed;
+// `--compare <description>` sets RAG, RAG + Jev and pure Jev side by side.
 fn main() -> MainResult<()> {
     let _ = dotenvy::dotenv();
     let config = Config::from_env()?;
@@ -51,6 +52,7 @@ fn main() -> MainResult<()> {
             "--read" => return run_read(&config, rest_of(&arguments, index + 1)),
             "--recent" => return run_recent(&config, rest_of(&arguments, index + 1)),
             "--find" => return run_find(&config, rest_of(&arguments, index + 1)),
+            "--compare" => return run_compare(&config, rest_of(&arguments, index + 1)),
             _ => index += 1,
         }
     }
@@ -103,6 +105,26 @@ fn run_find(config: &Config, description: String) -> MainResult<()> {
     );
     let found = retrieve::find(config, &embed, &decider, &description)?;
     println!("{}", retrieve::render_found(&found));
+    Ok(())
+}
+
+// `--compare <description>` runs the experiment behind --find: plain RAG, RAG
+// re-scored by Jev, and Jev scoring every note, each with its measured time
+// and reported cost. Sends every note's excerpt on each run -- ~$0.04.
+fn run_compare(config: &Config, description: String) -> MainResult<()> {
+    if description.is_empty() {
+        return Err("usage: kratt-v4 --compare <description>".into());
+    }
+    let embed = api::new_embed_client(
+        config.openrouter_api_key.clone(),
+        config.embed_model.clone(),
+    );
+    let decider = api::new_decision_client(
+        config.openrouter_api_key.clone(),
+        config.jev_model.clone(),
+    );
+    let listings = retrieve::compare(config, &embed, &decider, &description)?;
+    println!("{}", retrieve::render_comparison(&description, &listings));
     Ok(())
 }
 

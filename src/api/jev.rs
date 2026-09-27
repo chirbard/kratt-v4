@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use reqwest::blocking::Client;
 use serde_json::{Map, Value};
 
-use super::{DecisionClient, OPENROUTER_SYSTEM_ONE_URL};
+use super::{Costed, DecisionClient, OPENROUTER_SYSTEM_ONE_URL};
 
 // Every request carries exactly one question, always under this name, so the
 // answer is found in the same place every time.
@@ -67,9 +67,12 @@ impl DecisionClient for OpenRouterJevClient {
         &self,
         state: &str,
         instructions: &[Value],
-    ) -> Result<Vec<f64>, Box<dyn Error + Send + Sync>> {
+    ) -> Result<Costed<Vec<f64>>, Box<dyn Error + Send + Sync>> {
         let response = self.post(&batch_body(&self.model, state, instructions))?;
-        parse_batch(&response, instructions.len())
+        Ok(Costed {
+            value: parse_batch(&response, instructions.len())?,
+            cost: response["usage"]["cost"].as_f64(),
+        })
     }
 }
 

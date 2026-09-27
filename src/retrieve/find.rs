@@ -2,7 +2,7 @@ use std::error::Error;
 
 use serde_json::json;
 
-use crate::api::{DecisionClient, EmbeddingClient};
+use crate::api::{Costed, DecisionClient, EmbeddingClient};
 use crate::config::Config;
 
 // Cosine finds the topic; Jev decides which note -- or that none fits. Tested
@@ -65,7 +65,7 @@ pub fn find(
 
 // A note that vanished since indexing (Syncthing rewrites the vault while the
 // bot runs) costs one candidate, not the whole search.
-fn load_candidates(config: &Config, hits: &[super::Hit]) -> Vec<Candidate> {
+pub(super) fn load_candidates(config: &Config, hits: &[super::Hit]) -> Vec<Candidate> {
     let mut candidates = Vec::new();
     for hit in hits {
         match super::read(config, &hit.path) {
@@ -86,10 +86,14 @@ pub fn decide(
     candidates: &[Candidate],
 ) -> Result<Found, Box<dyn Error + Send + Sync>> {
     if candidates.is_empty() {
-        return Ok(Found { path: None, guard: None, shortlist: Vec::new() });
+        return Ok(Found {
+            path: None,
+            guard: None,
+            shortlist: Vec::new(),
+        });
     }
     let options = build_options(candidates);
-    let shortlist = rank_each(decider, description, candidates, &options);
+    let shortlist = rank_each(decider, description, candidates);
     let label = decider.choose(description, CHOICE_INSTRUCTIONS, &options)?;
     let index = match candidate_index(&label, candidates.len())? {
         Some(index) => index,
@@ -109,22 +113,40 @@ fn rank_each(
     decider: &dyn DecisionClient,
     description: &str,
     candidates: &[Candidate],
-    options: &[(String, String)],
 ) -> Vec<Ranked> {
-    let mut instructions = Vec::new();
-    let mut index = 0usize;
-    while index < candidates.len() {
-        instructions.push(json!({"task": RANK_TASK, "note": options[index].1}));
-        index += 1;
-    }
-    let scores = match decider.yes_probabilities(description, &instructions) {
-        Ok(scores) => Some(scores),
+    let scores = match score_notes(decider, description, candidates) {
+        Ok(scores) => Some(scores.value),
         Err(err) => {
             eprintln!("find: per-note ranking failed: {err}");
             None
         }
     };
     pair_scores(candidates, scores)
+}
+
+// One yes/no question per note, all in one request. Shared with --compare,
+// so every strategy asks about a note in exactly the same words and text.
+pub(super) fn score_notes(
+    decider: &dyn DecisionClient,
+    description: &str,
+    candidates: &[Candidate],
+) -> Result<Costed<Vec<f64>>, Box<dyn Error + Send + Sync>> {
+    let mut instructions = Vec::new();
+    for candidate in candidates {
+        instructions.push(json!({"task": RANK_TASK, "note": note_text(candidate)}));
+    }
+    decider.yes_probabilities(description, &instructions)
+}
+
+// How a note is shown to Jev everywhere: path first, because in Obsidian the
+// title is the filename and many notes have no `# Title` heading.
+fn note_text(candidate: &Candidate) -> String {
+    format!("{}\n\n{}", candidate.path, candidate.excerpt)
+}
+
+// Characters one note's question adds to a request -- what --compare packs by.
+pub(super) fn question_chars(candidate: &Candidate) -> usize {
+    note_text(candidate).chars().count() + RANK_TASK.chars().count()
 }
 
 fn pair_scores(candidates: &[Candidate], scores: Option<Vec<f64>>) -> Vec<Ranked> {
@@ -166,10 +188,7 @@ fn build_options(candidates: &[Candidate]) -> Vec<(String, String)> {
     let mut index = 0usize;
     while index < candidates.len() {
         let candidate = &candidates[index];
-        options.push((
-            format!("n{}", index + 1),
-            format!("{}\n\n{}", candidate.path, candidate.excerpt),
-        ));
+        options.push((format!("n{}", index + 1), note_text(candidate)));
         index += 1;
     }
     options.push((NONE_LABEL.to_string(), NONE_DESCRIPTION.to_string()));
@@ -195,7 +214,7 @@ fn candidate_index(
     Ok(Some(number - 1))
 }
 
-fn excerpt(body: &str) -> String {
+pub(super) fn excerpt(body: &str) -> String {
     let mut clipped = String::new();
     for character in body.chars().take(OPTION_MAX_CHARS) {
         clipped.push(character);

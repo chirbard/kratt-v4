@@ -1,4 +1,5 @@
 mod backlinks;
+mod compare;
 mod find;
 mod format;
 #[cfg(test)]
@@ -10,10 +11,11 @@ use std::path::Path;
 
 use turso::{Connection, Value};
 
-use crate::api::EmbeddingClient;
+use crate::api::{Costed, EmbeddingClient};
 use crate::config::Config;
 use crate::vault;
 
+pub use compare::{compare, render_comparison};
 pub use find::{find, render_found};
 pub use format::{render_note, render_results};
 
@@ -62,9 +64,20 @@ pub fn search(
     query: &str,
     limit: usize,
 ) -> Result<Vec<Hit>, Box<dyn Error + Send + Sync>> {
+    Ok(search_costed(config, client, query, limit)?.value)
+}
+
+// Same search, with what the query embedding cost -- so the RAG list in
+// --compare carries a measured price like the Jev lists do.
+pub fn search_costed(
+    config: &Config,
+    client: &dyn EmbeddingClient,
+    query: &str,
+    limit: usize,
+) -> Result<Costed<Vec<Hit>>, Box<dyn Error + Send + Sync>> {
     let connection = crate::db::open_connection()?;
-    let vectors = client.embed(&[query.to_string()])?;
-    let query_vector = match vectors.first() {
+    let embedded = client.embed_costed(&[query.to_string()])?;
+    let query_vector = match embedded.value.first() {
         Some(vector) => to_f32(vector),
         None => return Err("embedding response was empty".into()),
     };
@@ -76,7 +89,10 @@ pub fn search(
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     candidates.truncate(limit);
-    attach_backlinks(&connection, candidates)
+    Ok(Costed {
+        value: attach_backlinks(&connection, candidates)?,
+        cost: embedded.cost,
+    })
 }
 
 pub fn read(config: &Config, requested: &str) -> Result<NoteView, Box<dyn Error + Send + Sync>> {

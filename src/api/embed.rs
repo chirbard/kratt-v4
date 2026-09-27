@@ -4,7 +4,7 @@ use reqwest::blocking::Client;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{EmbeddingClient, OPENROUTER_EMBED_URL};
+use super::{Costed, EmbeddingClient, OPENROUTER_EMBED_URL};
 
 // The embedding model's output width; every vector is checked against it.
 const EMBED_DIM: usize = 1024;
@@ -15,9 +15,17 @@ struct EmbedData {
     embedding: Vec<f64>,
 }
 
+#[derive(Deserialize, Default)]
+struct EmbedUsage {
+    #[serde(default)]
+    cost: Option<f64>,
+}
+
 #[derive(Deserialize)]
 struct EmbedResponse {
     data: Vec<EmbedData>,
+    #[serde(default)]
+    usage: EmbedUsage,
 }
 
 pub(super) struct OpenRouterEmbedClient {
@@ -33,6 +41,13 @@ impl OpenRouterEmbedClient {
 
 impl EmbeddingClient for OpenRouterEmbedClient {
     fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f64>>, Box<dyn Error + Send + Sync>> {
+        Ok(self.embed_costed(texts)?.value)
+    }
+
+    fn embed_costed(
+        &self,
+        texts: &[String],
+    ) -> Result<Costed<Vec<Vec<f64>>>, Box<dyn Error + Send + Sync>> {
         let response = post_embed_request(&self.api_key, &self.model, texts)?;
         collect_embeddings(response, texts.len())
     }
@@ -63,8 +78,9 @@ fn post_embed_request(
 fn collect_embeddings(
     response: reqwest::blocking::Response,
     text_count: usize,
-) -> Result<Vec<Vec<f64>>, Box<dyn Error + Send + Sync>> {
+) -> Result<Costed<Vec<Vec<f64>>>, Box<dyn Error + Send + Sync>> {
     let parsed: EmbedResponse = response.json()?;
+    let cost = parsed.usage.cost;
     let mut by_index: Vec<Option<Vec<f64>>> = Vec::new();
     let mut index = 0usize;
     while index < text_count {
@@ -78,7 +94,10 @@ fn collect_embeddings(
         }
         by_index[item.index] = Some(item.embedding);
     }
-    finalize_embeddings(by_index)
+    Ok(Costed {
+        value: finalize_embeddings(by_index)?,
+        cost,
+    })
 }
 
 fn validate_embedding(embedding: &[f64]) -> Result<(), Box<dyn Error + Send + Sync>> {

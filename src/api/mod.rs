@@ -34,8 +34,26 @@ pub trait ToolExecutor {
     ) -> Result<String, Box<dyn Error + Send + Sync>>;
 }
 
+// A result together with what the provider says it cost. `None` means the
+// provider did not report one -- shown as unknown, never guessed.
+pub struct Costed<T> {
+    pub value: T,
+    pub cost: Option<f64>,
+}
+
 pub trait EmbeddingClient: Send + Sync {
     fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f64>>, Box<dyn Error + Send + Sync>>;
+
+    // Defaults to "cost unknown", so test fakes only implement `embed`.
+    fn embed_costed(
+        &self,
+        texts: &[String],
+    ) -> Result<Costed<Vec<Vec<f64>>>, Box<dyn Error + Send + Sync>> {
+        Ok(Costed {
+            value: self.embed(texts)?,
+            cost: None,
+        })
+    }
 }
 
 // A decision model answers a typed question with probabilities instead of
@@ -63,7 +81,7 @@ pub trait DecisionClient: Send + Sync {
         &self,
         state: &str,
         instructions: &[serde_json::Value],
-    ) -> Result<Vec<f64>, Box<dyn Error + Send + Sync>>;
+    ) -> Result<Costed<Vec<f64>>, Box<dyn Error + Send + Sync>>;
 }
 
 pub fn new_chat_client(api_key: String, model: String) -> impl ChatClient {
