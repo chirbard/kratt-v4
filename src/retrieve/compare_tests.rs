@@ -276,7 +276,7 @@ fn head_to_head_ranks_the_note_that_wins_its_comparisons_first() {
     let ranges = pack_by_size(&question_sizes(&questions), 100);
     let finished = in_parallel(&ranges, &|range| decider.choose_many("trip", &questions[range.0..range.1]));
     let tally = tally(&pairs, &finished, candidates.len());
-    let listing = head_to_head_listing(&candidates, &tally);
+    let listing = head_to_head_listing(&candidates, &tally, "Head to head");
     assert_eq!(listing.entries[0].1, "notes/portugal.md");
     assert!((listing.entries[0].0 - 1.0).abs() < 1e-9);
     // norra vs ema has no portugal: the fake always answers "a", so that one
@@ -328,4 +328,27 @@ fn first_paths_takes_the_head_of_the_cosine_order() {
     let order = vec![String::from("a"), String::from("b"), String::from("c")];
     assert_eq!(first_paths(&order, 2), vec!["a", "b"]);
     assert_eq!(first_paths(&order, 30).len(), 3);
+}
+
+// Finalists come from the scored list's order, and keep the chunk text Jev
+// read -- not a fresh excerpt of the note.
+#[test]
+fn finalists_follow_the_scores_and_keep_their_chunk_text() {
+    let candidates = vec![
+        Candidate { path: String::from("notes/a.md"), excerpt: String::from("chunk a"), cosine: 0.5 },
+        Candidate { path: String::from("notes/b.md"), excerpt: String::from("chunk b"), cosine: 0.4 },
+        Candidate { path: String::from("notes/c.md"), excerpt: String::from("chunk c"), cosine: 0.3 },
+    ];
+    let scored = Listing {
+        title: String::new(),
+        entries: vec![(0.9, String::from("notes/c.md")), (0.5, String::from("notes/a.md")), (0.1, String::from("notes/b.md"))],
+        steps: Vec::new(),
+        unscored: 0,
+        remarks: Vec::new(),
+    };
+    let finalists = finalists_of(&candidates, &scored, 2);
+    assert_eq!(finalists.len(), 2);
+    assert_eq!(finalists[0].path, "notes/c.md");
+    assert_eq!(finalists[0].excerpt, "chunk c");
+    assert_eq!(finalists[1].path, "notes/a.md");
 }

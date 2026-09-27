@@ -132,7 +132,47 @@ fn chunk_listings(
     let title = format!("Chunk RAG + Jev -- Jev reads the best chunk of chunk RAG's top {}", candidates.len());
     let mut with_jev = rag_plus_jev(decider, description, &candidates, &chunk_step, &title);
     with_jev.steps.insert(0, rag_step.clone());
-    Ok((vec![chunk_list, with_jev], order))
+    let finals = chunk_finals(decider, description, &candidates, &with_jev);
+    Ok((vec![chunk_list, with_jev, finals], order))
+}
+
+// Head to head put all three labelled targets first, but over the costly
+// full-scan pool. Pairs of ~500-character chunks are small, so running it on
+// chunk + Jev's top ten costs about a twentieth. Tried with twenty finalists
+// too (2026-09-27): three times the cost, no target gained, and far more pairs
+// flipped when swapped -- more near-identical chunks for Jev to split.
+const FINALISTS: usize = 10;
+
+fn chunk_finals(
+    decider: &dyn DecisionClient,
+    description: &str,
+    candidates: &[Candidate],
+    scored: &Listing,
+) -> Listing {
+    let finalists = finalists_of(candidates, scored, FINALISTS);
+    let title = format!("Chunk RAG + Jev + head to head -- its top {} chunks, every pair both ways", finalists.len());
+    let mut listing = pairwise(decider, description, &finalists, &title);
+    let pairs_step = listing.steps.clone();
+    listing.steps = scored.steps.clone();
+    listing.steps.extend(pairs_step);
+    listing
+}
+
+// The best-scored candidates, in score order, keeping the chunk text Jev read.
+fn finalists_of(candidates: &[Candidate], scored: &Listing, count: usize) -> Vec<Candidate> {
+    let mut finalists = Vec::new();
+    for (_, path) in &scored.entries {
+        if finalists.len() >= count {
+            break;
+        }
+        for candidate in candidates {
+            if &candidate.path == path {
+                finalists.push(Candidate { path: candidate.path.clone(), excerpt: candidate.excerpt.clone(), cosine: candidate.cosine });
+                break;
+            }
+        }
+    }
+    finalists
 }
 
 fn best_chunk_candidates(hits: &[super::chunks::ChunkHit], count: usize) -> Vec<Candidate> {
@@ -315,25 +355,36 @@ fn head_to_head(
     rag: &Listing,
     pure: &Listing,
 ) -> Listing {
-    let started = Instant::now();
     let candidates = load_paths(config, &pool_paths(rag, pure));
+    let title = format!("Head to head -- RAG top 10 + pure Jev top 10 ({} notes), every pair both ways", candidates.len());
+    let mut listing = pairwise(decider, description, &candidates, &title);
+    // The pool needs both earlier lists, so their steps are part of the price.
+    let pairs_step = listing.steps.clone();
+    listing.steps = rag.steps.clone();
+    listing.steps.extend(pure.steps.clone());
+    listing.steps.extend(pairs_step);
+    listing
+}
+
+// Every pair of candidates asked "which fits better?" both ways round, all at
+// once; ranked by share of comparisons won. The listing's one step is the
+// pairs themselves -- callers prepend the steps that built the pool.
+fn pairwise(decider: &dyn DecisionClient, description: &str, candidates: &[Candidate], title: &str) -> Listing {
+    let started = Instant::now();
     let pairs = ordered_pairs(candidates.len());
-    let questions = pair_questions(&candidates, &pairs);
+    let questions = pair_questions(candidates, &pairs);
     let ranges = pack_by_size(&question_sizes(&questions), BATCH_CHAR_BUDGET);
     let finished = in_parallel(&ranges, &|range| {
         decider.choose_many(description, &questions[range.0..range.1])
     });
     let tally = tally(&pairs, &finished, candidates.len());
-    let mut listing = head_to_head_listing(&candidates, &tally);
-    // The pool needs both earlier lists, so their steps are part of the price.
-    listing.steps = rag.steps.clone();
-    listing.steps.extend(pure.steps.clone());
-    listing.steps.push(Step {
+    let mut listing = head_to_head_listing(candidates, &tally, title);
+    listing.steps = vec![Step {
         name: "pairs",
         cost: tally.cost,
         millis: started.elapsed().as_millis(),
         requests: ranges.len(),
-    });
+    }];
     listing
 }
 
@@ -460,7 +511,7 @@ fn count_wins(tally: &mut Tally, winners: &[Option<usize>]) {
     }
 }
 
-fn head_to_head_listing(candidates: &[Candidate], tally: &Tally) -> Listing {
+fn head_to_head_listing(candidates: &[Candidate], tally: &Tally, title: &str) -> Listing {
     let comparisons_each = 2 * candidates.len().saturating_sub(1);
     let mut entries = Vec::new();
     let mut index = 0usize;
@@ -481,7 +532,7 @@ fn head_to_head_listing(candidates: &[Candidate], tally: &Tally) -> Listing {
         remarks.push(format!("{} comparisons unanswered -- a request failed, see the log", tally.unanswered));
     }
     Listing {
-        title: format!("Head to head -- RAG top 10 + pure Jev top 10 ({} notes), every pair both ways", candidates.len()),
+        title: title.to_string(),
         entries,
         steps: Vec::new(),
         unscored: 0,
