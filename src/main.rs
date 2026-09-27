@@ -67,7 +67,7 @@ const MODES: &[Mode] = &[
     Mode { flag: "--recent", argument: "[days]", required: false, kind: Kind::Tool, summary: "notes changed in git lately, as recent_changes sees it", run: run_recent },
     Mode { flag: "--find", argument: "<description>", required: true, kind: Kind::Tool, summary: "the one note that matches, or none: cosine shortlist, Jev picks", run: run_find },
     Mode { flag: "--smoke", argument: "", required: false, kind: Kind::Tool, summary: "one live chat call and one embedding call, to prove the keys work", run: run_smoke },
-    Mode { flag: "--compare", argument: "<description>", required: true, kind: Kind::Experiment, summary: "RAG vs RAG + Jev vs RAG + Qwen vs pure Jev vs head to head, with time and cost (~$0.05)", run: run_compare },
+    Mode { flag: "--compare", argument: "<description>", required: true, kind: Kind::Experiment, summary: "RAG vs RAG + Jev (top 10 and 30) vs RAG + Qwen vs pure Jev vs head to head, with time and cost (~$0.05)", run: run_compare },
 ];
 
 fn main() -> MainResult<()> {

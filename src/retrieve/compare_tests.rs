@@ -321,3 +321,10 @@ fn a_failed_rerank_leaves_its_notes_unscored() {
     assert_eq!(listing.unscored, 1);
     assert!(listing.steps[1].cost.is_none());
 }
+
+#[test]
+fn first_paths_takes_the_head_of_the_cosine_order() {
+    let order = vec![String::from("a"), String::from("b"), String::from("c")];
+    assert_eq!(first_paths(&order, 2), vec!["a", "b"]);
+    assert_eq!(first_paths(&order, 30).len(), 3);
+}

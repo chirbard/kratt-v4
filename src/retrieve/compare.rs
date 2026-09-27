@@ -12,6 +12,11 @@ use crate::config::Config;
 // Three strategies on the same question, each with its own measured time and
 // the cost the providers reported, so they can be judged against each other.
 const SHORTLIST: usize = 10;
+// The first labelled real-vault query (2026-09-27) found its note at cosine
+// #17: outside the top 10, so no reranker of that shortlist could reach it,
+// while the full scan did at ~70x the price. A wider shortlist is the cheap
+// fix to test.
+const WIDE_SHORTLIST: usize = 30;
 const SHOWN: usize = 10;
 // Measured 2026-09-27: each request costs a fixed ~260 input tokens, each
 // question ~56 more, and Estonian notes run ~2.3 characters per token. 50k
@@ -73,13 +78,25 @@ pub fn compare(
     let first = rag_listing(&rag, &rag_step);
     let candidates = find::load_candidates(config, &rag.hits);
     let second = rag_plus_jev(decider, description, &candidates, &rag_step);
+    let wide = load_paths(config, &first_paths(&rag.order, WIDE_SHORTLIST));
+    let second_wide = rag_plus_jev(decider, description, &wide, &rag_step);
     let qwen = rag_plus_reranker(readers.reranker, description, &candidates, &rag_step);
     let third = pure_jev(config, decider, description)?;
     let fourth = head_to_head(config, decider, description, &first, &third);
     Ok(Comparison {
-        listings: vec![first, second, qwen, third, fourth],
+        listings: vec![first, second, second_wide, qwen, third, fourth],
         cosine_order: rag.order,
     })
+}
+
+fn first_paths(order: &[String], count: usize) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut index = 0usize;
+    while index < order.len() && index < count {
+        paths.push(order[index].clone());
+        index += 1;
+    }
+    paths
 }
 
 fn rag_listing(rag: &super::Ranking, rag_step: &Step) -> Listing {
@@ -105,7 +122,8 @@ fn rag_plus_jev(
     rag_step: &Step,
 ) -> Listing {
     let started = Instant::now();
-    let result = score_range(decider, description, candidates, (0, candidates.len()));
+    let batches = pack_batches(candidates, BATCH_CHAR_BUDGET);
+    let results = score_in_parallel(decider, description, candidates, &batches);
     let mut listing = Listing {
         title: format!("RAG + Jev -- Jev scores cosine's top {}", candidates.len()),
         entries: Vec::new(),
@@ -113,14 +131,18 @@ fn rag_plus_jev(
         unscored: 0,
         remarks: Vec::new(),
     };
-    merge_result(&mut listing, candidates, &result);
+    let mut cost = Some(0.0);
+    for result in &results {
+        merge_result(&mut listing, candidates, result);
+        cost = add_cost(cost, result.cost);
+    }
     listing.steps = vec![
         rag_step.clone(),
         Step {
             name: "Jev re-score",
-            cost: result.cost,
+            cost,
             millis: started.elapsed().as_millis(),
-            requests: 1,
+            requests: batches.len(),
         },
     ];
     sort_best_first(&mut listing.entries);
