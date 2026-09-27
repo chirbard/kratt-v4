@@ -21,13 +21,23 @@ const SHOWN: usize = 10;
 // as its slowest request.
 const BATCH_CHAR_BUDGET: usize = 50_000;
 
+// One piece of work behind a list: its wall-clock time, the cost the provider
+// reported, and how many requests it sent.
+#[derive(Clone)]
+pub struct Step {
+    pub name: &'static str,
+    pub cost: Option<f64>,
+    pub millis: u128,
+    pub requests: usize,
+}
+
 pub struct Listing {
     pub title: String,
     // (score, path), best first.
     pub entries: Vec<(f64, String)>,
-    pub cost: Option<f64>,
-    pub millis: u128,
-    pub requests: usize,
+    // Every step this list needed, including the ones it builds on -- so its
+    // totals are the real price of getting this list, not just its last step.
+    pub steps: Vec<Step>,
     pub unscored: usize,
     // Extra lines worth reading under the header, e.g. how often Jev
     // contradicted itself.
@@ -42,15 +52,20 @@ pub fn compare(
 ) -> Result<Vec<Listing>, Box<dyn Error + Send + Sync>> {
     let started = Instant::now();
     let rag = super::search_costed(config, embed, description, SHORTLIST)?;
-    let rag_millis = started.elapsed().as_millis();
-    let first = rag_listing(&rag, rag_millis);
-    let second = rag_plus_jev(config, decider, description, &rag, rag_millis);
+    let rag_step = Step {
+        name: "RAG",
+        cost: rag.cost,
+        millis: started.elapsed().as_millis(),
+        requests: 1,
+    };
+    let first = rag_listing(&rag, &rag_step);
+    let second = rag_plus_jev(config, decider, description, &rag, &rag_step);
     let third = pure_jev(config, decider, description)?;
     let fourth = head_to_head(config, decider, description, &first, &third);
     Ok(vec![first, second, third, fourth])
 }
 
-fn rag_listing(rag: &Costed<Vec<super::Hit>>, millis: u128) -> Listing {
+fn rag_listing(rag: &Costed<Vec<super::Hit>>, rag_step: &Step) -> Listing {
     let mut entries = Vec::new();
     for hit in &rag.value {
         entries.push((f64::from(hit.score), hit.path.clone()));
@@ -58,9 +73,7 @@ fn rag_listing(rag: &Costed<Vec<super::Hit>>, millis: u128) -> Listing {
     Listing {
         title: String::from("RAG -- cosine similarity over every note"),
         entries,
-        cost: rag.cost,
-        millis,
-        requests: 1,
+        steps: vec![rag_step.clone()],
         unscored: 0,
         remarks: Vec::new(),
     }
@@ -73,7 +86,7 @@ fn rag_plus_jev(
     decider: &dyn DecisionClient,
     description: &str,
     rag: &Costed<Vec<super::Hit>>,
-    rag_millis: u128,
+    rag_step: &Step,
 ) -> Listing {
     let started = Instant::now();
     let candidates = find::load_candidates(config, &rag.value);
@@ -81,15 +94,20 @@ fn rag_plus_jev(
     let mut listing = Listing {
         title: format!("RAG + Jev -- Jev scores cosine's top {}", candidates.len()),
         entries: Vec::new(),
-        cost: None,
-        millis: 0,
-        requests: 2,
+        steps: Vec::new(),
         unscored: 0,
         remarks: Vec::new(),
     };
     merge_result(&mut listing, &candidates, &result);
-    listing.cost = add_cost(rag.cost, result.cost);
-    listing.millis = rag_millis + started.elapsed().as_millis();
+    listing.steps = vec![
+        rag_step.clone(),
+        Step {
+            name: "Jev re-score",
+            cost: result.cost,
+            millis: started.elapsed().as_millis(),
+            requests: 1,
+        },
+    ];
     sort_best_first(&mut listing.entries);
     listing
 }
@@ -106,23 +124,28 @@ fn pure_jev(
     let results = score_in_parallel(decider, description, &candidates, &batches);
     let mut listing = Listing {
         title: format!(
-            "Pure Jev -- Jev scores all {} notes, {} requests at once",
+            "Pure Jev -- Jev scores all {} notes, {} request{} at once",
             candidates.len(),
-            batches.len()
+            batches.len(),
+            if batches.len() == 1 { "" } else { "s" }
         ),
         entries: Vec::new(),
-        cost: Some(0.0),
-        millis: 0,
-        requests: batches.len(),
+        steps: Vec::new(),
         unscored: 0,
         remarks: Vec::new(),
     };
+    let mut cost = Some(0.0);
     for result in &results {
         merge_result(&mut listing, &candidates, result);
-        listing.cost = add_cost(listing.cost, result.cost);
+        cost = add_cost(cost, result.cost);
     }
     sort_best_first(&mut listing.entries);
-    listing.millis = started.elapsed().as_millis();
+    listing.steps = vec![Step {
+        name: "pure Jev",
+        cost,
+        millis: started.elapsed().as_millis(),
+        requests: batches.len(),
+    }];
     Ok(listing)
 }
 
@@ -152,8 +175,16 @@ fn head_to_head(
         decider.choose_many(description, &questions[range.0..range.1])
     });
     let tally = tally(&pairs, &finished, candidates.len());
-    let mut listing = head_to_head_listing(&candidates, &tally, ranges.len());
-    listing.millis = started.elapsed().as_millis();
+    let mut listing = head_to_head_listing(&candidates, &tally);
+    // The pool needs both earlier lists, so their steps are part of the price.
+    listing.steps = rag.steps.clone();
+    listing.steps.extend(pure.steps.clone());
+    listing.steps.push(Step {
+        name: "pairs",
+        cost: tally.cost,
+        millis: started.elapsed().as_millis(),
+        requests: ranges.len(),
+    });
     listing
 }
 
@@ -280,7 +311,7 @@ fn count_wins(tally: &mut Tally, winners: &[Option<usize>]) {
     }
 }
 
-fn head_to_head_listing(candidates: &[Candidate], tally: &Tally, requests: usize) -> Listing {
+fn head_to_head_listing(candidates: &[Candidate], tally: &Tally) -> Listing {
     let comparisons_each = 2 * candidates.len().saturating_sub(1);
     let mut entries = Vec::new();
     let mut index = 0usize;
@@ -296,7 +327,6 @@ fn head_to_head_listing(candidates: &[Candidate], tally: &Tally, requests: usize
             "{} of {} pairs got a different winner when the order was swapped",
             tally.contradictions, tally.both_answered
         ),
-        String::from("time and cost are this step only, on top of the lists above"),
     ];
     if tally.unanswered > 0 {
         remarks.push(format!("{} comparisons unanswered -- a request failed, see the log", tally.unanswered));
@@ -304,9 +334,7 @@ fn head_to_head_listing(candidates: &[Candidate], tally: &Tally, requests: usize
     Listing {
         title: format!("Head to head -- RAG top 10 + pure Jev top 10 ({} notes), every pair both ways", candidates.len()),
         entries,
-        cost: tally.cost,
-        millis: 0,
-        requests,
+        steps: Vec::new(),
         unscored: 0,
         remarks,
     }
@@ -489,14 +517,8 @@ pub fn render_comparison(description: &str, listings: &[Listing]) -> String {
 }
 
 fn render_listing(listing: &Listing, in_rag: &HashSet<String>) -> String {
-    let mut out = format!(
-        "\n{}\n  {:.2} s  ·  {}  ·  {} request{}\n",
-        listing.title,
-        listing.millis as f64 / 1000.0,
-        cost_text(listing.cost),
-        listing.requests,
-        if listing.requests == 1 { "" } else { "s" }
-    );
+    let mut out = format!("\n{}\n", listing.title);
+    out.push_str(&render_steps(&listing.steps));
     if listing.unscored > 0 {
         out.push_str(&format!("  {} notes unscored -- a request failed, see the log\n", listing.unscored));
     }
@@ -513,8 +535,54 @@ fn render_listing(listing: &Listing, in_rag: &HashSet<String>) -> String {
     out
 }
 
-// A query embedding costs ~$0.00000001, which prints as $0.000000 and reads
-// as free. Below the shown precision it says so instead.
+// One step prints on one line. Several print as sums, so a list that builds on
+// earlier ones shows what each part cost and what the whole path cost.
+fn render_steps(steps: &[Step]) -> String {
+    if steps.len() == 1 {
+        let step = &steps[0];
+        return format!(
+            "  {} s  ·  {}  ·  {} request{}\n",
+            seconds(step.millis),
+            cost_text(step.cost),
+            step.requests,
+            if step.requests == 1 { "" } else { "s" }
+        );
+    }
+    let mut times = Vec::new();
+    let mut costs = Vec::new();
+    let mut requests = Vec::new();
+    for step in steps {
+        times.push(format!("{} s ({})", seconds(step.millis), step.name));
+        costs.push(format!("{} ({})", cost_text(step.cost), step.name));
+        requests.push(format!("{} ({})", step.requests, step.name));
+    }
+    let totals = step_totals(steps);
+    format!(
+        "  time:     {} = {} s\n  cost:     {} = {}\n  requests: {} = {}\n",
+        times.join(" + "),
+        seconds(totals.millis),
+        costs.join(" + "),
+        cost_text(totals.cost),
+        requests.join(" + "),
+        totals.requests
+    )
+}
+
+// The steps run one after another today, so the time adds up.
+fn step_totals(steps: &[Step]) -> Step {
+    let mut total = Step { name: "total", cost: Some(0.0), millis: 0, requests: 0 };
+    for step in steps {
+        total.cost = add_cost(total.cost, step.cost);
+        total.millis += step.millis;
+        total.requests += step.requests;
+    }
+    total
+}
+
+fn seconds(millis: u128) -> String {
+    format!("{:.2}", millis as f64 / 1000.0)
+}
+
 fn cost_text(cost: Option<f64>) -> String {
     match cost {
         Some(cost) if cost > 0.0 && cost < 0.000_001 => String::from("<$0.000001"),

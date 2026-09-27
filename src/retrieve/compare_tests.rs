@@ -91,15 +91,16 @@ fn parallel_scoring_sends_one_request_per_batch_and_keeps_scores_on_their_notes(
     let batches = vec![(0, 1), (1, 2), (2, 3)];
     let results = score_in_parallel(&decider, "trip", &candidates, &batches);
     assert_eq!(request_count(&decider), 3);
-    let mut listing = Listing { title: String::new(), entries: Vec::new(), cost: Some(0.0), millis: 0, requests: 3, unscored: 0, remarks: Vec::new() };
+    let mut listing = Listing { title: String::new(), entries: Vec::new(), steps: Vec::new(), unscored: 0, remarks: Vec::new() };
+    let mut cost = Some(0.0);
     for result in &results {
         merge_result(&mut listing, &candidates, result);
-        listing.cost = add_cost(listing.cost, result.cost);
+        cost = add_cost(cost, result.cost);
     }
     sort_best_first(&mut listing.entries);
     assert_eq!(listing.entries[0].1, "notes/portugal.md");
     assert!((listing.entries[0].0 - 0.9).abs() < 1e-9);
-    match listing.cost {
+    match cost {
         Some(cost) => assert!((cost - 0.03).abs() < 1e-9),
         None => panic!("cost should be known"),
     }
@@ -110,15 +111,16 @@ fn a_failed_request_costs_its_notes_not_the_comparison() {
     let decider = KeywordDecider { requests: Mutex::new(0) };
     let candidates = vec![candidate("notes/portugal.md", 5), candidate("notes/broken.md", 5)];
     let results = score_in_parallel(&decider, "trip", &candidates, &[(0, 1), (1, 2)]);
-    let mut listing = Listing { title: String::new(), entries: Vec::new(), cost: Some(0.0), millis: 0, requests: 2, unscored: 0, remarks: Vec::new() };
+    let mut listing = Listing { title: String::new(), entries: Vec::new(), steps: Vec::new(), unscored: 0, remarks: Vec::new() };
+    let mut cost = Some(0.0);
     for result in &results {
         merge_result(&mut listing, &candidates, result);
-        listing.cost = add_cost(listing.cost, result.cost);
+        cost = add_cost(cost, result.cost);
     }
     assert_eq!(listing.entries.len(), 1);
     assert_eq!(listing.unscored, 1);
     // The failed request reported no cost, so the total is unknown, not low.
-    assert!(listing.cost.is_none());
+    assert!(cost.is_none());
 }
 
 #[test]
@@ -128,38 +130,51 @@ fn unknown_cost_stays_unknown() {
     assert!(matches!(add_cost(Some(0.1), Some(0.2)), Some(total) if (total - 0.3).abs() < 1e-9));
 }
 
+fn step(name: &'static str, cost: Option<f64>, millis: u128, requests: usize) -> Step {
+    Step { name, cost, millis, requests }
+}
+
 fn sample_render() -> String {
     let rag = Listing {
         title: String::from("RAG"),
         entries: vec![(0.3, String::from("notes/norra.md"))],
-        cost: Some(0.00000001),
-        millis: 310,
-        requests: 1,
+        steps: vec![step("RAG", Some(0.000_000_008), 310, 1)],
         unscored: 0,
         remarks: Vec::new(),
     };
-    let pure = Listing {
-        title: String::from("Pure Jev"),
-        entries: vec![(0.93, String::from("notes/Olecus.md")), (0.2, String::from("notes/norra.md"))],
-        cost: None,
-        millis: 1900,
-        requests: 41,
+    let head_to_head = Listing {
+        title: String::from("Head to head"),
+        entries: vec![(1.0, String::from("notes/Olecus.md")), (0.2, String::from("notes/norra.md"))],
+        steps: vec![step("RAG", Some(0.000_000_008), 310, 1), step("pure Jev", Some(0.029), 2960, 40), step("pairs", Some(0.014), 1730, 23)],
         unscored: 3,
-        remarks: vec![String::from("5 of 45 pairs got a different winner when the order was swapped")],
+        remarks: vec![String::from("14 of 171 pairs got a different winner when the order was swapped")],
     };
-    render_comparison("company with vector search", &[rag, pure])
+    render_comparison("company with vector search", &[rag, head_to_head])
 }
 
 #[test]
-fn render_shows_time_cost_requests_and_remarks_per_list() {
+fn a_single_step_list_prints_one_line() {
     let rendered = sample_render();
-    assert!(rendered.contains("0.31 s"));
-    assert!(rendered.contains("1.90 s"));
-    assert!(rendered.contains("cost unknown"));
-    assert!(rendered.contains("41 requests"));
-    assert!(rendered.contains("1 request\n"));
+    assert!(rendered.contains("  0.31 s  ·  <$0.000001  ·  1 request\n"));
+}
+
+// A list that builds on earlier ones shows every step and the real total.
+#[test]
+fn a_list_built_on_others_shows_each_step_and_the_sum() {
+    let rendered = sample_render();
+    assert!(rendered.contains("time:     0.31 s (RAG) + 2.96 s (pure Jev) + 1.73 s (pairs) = 5.00 s"));
+    assert!(rendered.contains("cost:     <$0.000001 (RAG) + $0.029000 (pure Jev) + $0.014000 (pairs) = $0.043000"));
+    assert!(rendered.contains("requests: 1 (RAG) + 40 (pure Jev) + 23 (pairs) = 64"));
     assert!(rendered.contains("3 notes unscored"));
-    assert!(rendered.contains("5 of 45 pairs got a different winner"));
+    assert!(rendered.contains("14 of 171 pairs got a different winner"));
+}
+
+#[test]
+fn one_unknown_step_makes_the_total_unknown() {
+    let totals = step_totals(&[step("RAG", Some(0.1), 10, 1), step("pairs", None, 20, 2)]);
+    assert!(totals.cost.is_none());
+    assert_eq!(totals.millis, 30);
+    assert_eq!(totals.requests, 3);
 }
 
 // The mark is what the pure scan is for: a note cosine never shortlisted.
@@ -182,7 +197,7 @@ fn listing_of(paths: &[&str]) -> Listing {
     for path in paths {
         entries.push((0.5, path.to_string()));
     }
-    Listing { title: String::new(), entries, cost: None, millis: 0, requests: 1, unscored: 0, remarks: Vec::new() }
+    Listing { title: String::new(), entries, steps: Vec::new(), unscored: 0, remarks: Vec::new() }
 }
 
 #[test]
@@ -227,12 +242,12 @@ fn head_to_head_ranks_the_note_that_wins_its_comparisons_first() {
     let ranges = pack_by_size(&question_sizes(&questions), 100);
     let finished = in_parallel(&ranges, &|range| decider.choose_many("trip", &questions[range.0..range.1]));
     let tally = tally(&pairs, &finished, candidates.len());
-    let listing = head_to_head_listing(&candidates, &tally, ranges.len());
+    let listing = head_to_head_listing(&candidates, &tally);
     assert_eq!(listing.entries[0].1, "notes/portugal.md");
     assert!((listing.entries[0].0 - 1.0).abs() < 1e-9);
     // norra vs ema has no portugal: the fake always answers "a", so that one
     // pair contradicts itself when swapped.
     assert_eq!(tally.contradictions, 1);
     assert_eq!(tally.both_answered, 3);
-    assert!(listing.cost.is_some());
+    assert!(tally.cost.is_some());
 }
