@@ -26,7 +26,7 @@ fn normalize(body: &str) -> String {
     body.replace("\r\n", "\n").trim_end().to_string()
 }
 
-fn sha256(input: &str) -> String {
+pub(super) fn sha256(input: &str) -> String {
     let digest = Sha256::digest(input.as_bytes());
     format!("{digest:x}")
 }

@@ -15,6 +15,13 @@ pub(super) struct NewVector {
     pub(super) vector: Vec<f64>,
 }
 
+// One text to embed and the hash it is cached under. Notes and chunks share
+// the cache, so a chunk whose text did not change is never embedded again.
+pub(super) struct EmbedItem<'text> {
+    pub(super) hash: &'text str,
+    pub(super) input: &'text str,
+}
+
 pub(super) struct Outcome {
     pub(super) new_vectors: Vec<NewVector>,
     pub(super) embedded: usize,
@@ -28,20 +35,36 @@ pub(super) fn collect(
     client: &dyn EmbeddingClient,
     model: &str,
 ) -> Result<Outcome, Box<dyn Error + Send + Sync>> {
-    let mut missing = Vec::new();
-    let mut cached = 0usize;
+    let mut items = Vec::new();
     let mut truncated = 0usize;
     for note in notes {
         if note.truncated {
             truncated += 1;
         }
-        if cache_contains(connection, &note.embed_hash, model)? {
+        items.push(EmbedItem { hash: &note.embed_hash, input: &note.embed_input });
+    }
+    let mut outcome = collect_items(connection, &items, client, model, BATCH_SIZE)?;
+    outcome.truncated = truncated;
+    Ok(outcome)
+}
+
+pub(super) fn collect_items(
+    connection: &Connection,
+    items: &[EmbedItem],
+    client: &dyn EmbeddingClient,
+    model: &str,
+    batch_size: usize,
+) -> Result<Outcome, Box<dyn Error + Send + Sync>> {
+    let mut missing = Vec::new();
+    let mut cached = 0usize;
+    for item in items {
+        if cache_contains(connection, item.hash, model)? {
             cached += 1;
         } else {
-            missing.push(note);
+            missing.push(item);
         }
     }
-    embed_batches(missing, client, model, cached, truncated)
+    embed_batches(&missing, client, model, cached, batch_size)
 }
 
 fn cache_contains(
@@ -61,21 +84,21 @@ fn cache_contains(
 }
 
 fn embed_batches(
-    missing: Vec<&IndexedNote>,
+    missing: &[&EmbedItem],
     client: &dyn EmbeddingClient,
     model: &str,
     cached: usize,
-    truncated: usize,
+    batch_size: usize,
 ) -> Result<Outcome, Box<dyn Error + Send + Sync>> {
     let mut outcome = Outcome {
         new_vectors: Vec::new(),
         embedded: 0,
         cached,
-        truncated,
+        truncated: 0,
     };
     let mut start = 0usize;
     while start < missing.len() {
-        let end = usize::min(start + BATCH_SIZE, missing.len());
+        let end = usize::min(start + batch_size, missing.len());
         embed_batch(&missing[start..end], client, model, &mut outcome)?;
         start = end;
     }
@@ -83,29 +106,29 @@ fn embed_batches(
 }
 
 fn embed_batch(
-    notes: &[&IndexedNote],
+    items: &[&EmbedItem],
     client: &dyn EmbeddingClient,
     model: &str,
     outcome: &mut Outcome,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let mut texts = Vec::new();
-    for note in notes {
-        texts.push(note.embed_input.clone());
+    for item in items {
+        texts.push(item.input.to_string());
     }
     let vectors = client.embed(&texts)?;
-    if vectors.len() != notes.len() {
+    if vectors.len() != items.len() {
         return Err("embedding response count does not match request".into());
     }
     let mut index = 0usize;
-    while index < notes.len() {
+    while index < items.len() {
         outcome.new_vectors.push(NewVector {
-            hash: notes[index].embed_hash.clone(),
+            hash: items[index].hash.to_string(),
             model: model.to_string(),
             vector: vectors[index].clone(),
         });
         index += 1;
     }
-    outcome.embedded += notes.len();
+    outcome.embedded += items.len();
     Ok(())
 }
 

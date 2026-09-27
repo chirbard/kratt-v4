@@ -163,7 +163,8 @@ fn sample_render() -> String {
     }
     cosine_order.push(String::from("notes/Olecus.md"));
     cosine_order.push(String::from("notes/sample.md"));
-    let comparison = Comparison { listings: vec![rag, head_to_head], cosine_order };
+    let chunk_order = vec![String::from("notes/Olecus.md")];
+    let comparison = Comparison { listings: vec![rag, head_to_head], cosine_order, chunk_order };
     render_comparison("company with vector search", &comparison)
 }
 
@@ -197,7 +198,7 @@ fn one_unknown_step_makes_the_total_unknown() {
 #[test]
 fn every_listed_note_shows_its_cosine_rank() {
     let rendered = sample_render();
-    assert!(rendered.contains("notes/Olecus.md   <- cosine #14, outside RAG top 10"));
+    assert!(rendered.contains("notes/Olecus.md   <- cosine #14, outside RAG top 10, chunk #1"));
     assert!(rendered.contains("notes/norra.md   (cosine #1)"));
     assert!(rendered.contains("notes/ghost.md   <- not in the cosine index"));
     // The cosine list itself does not repeat its own rank.

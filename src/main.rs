@@ -19,7 +19,7 @@ mod config; // Every setting, read once from .env (see .env.example)
 mod db; // Turso (SQLite) connection and the write lock
 mod gateway; // The Telegram bot: poll loop, tools, conversation lifetime, system prompt
 mod git; // The vault's git history, read-only: what changed lately
-mod index; // Walks notes/ into notes, links and cached embeddings
+mod index; // Walks notes/ into notes, links and cached embeddings; also the experimental chunk index
 mod paths; // Where kratt keeps its own data (KRATT_DATA_DIR), never the vault
 mod retrieve; // Search, read, find and compare: everything that answers "which note?"
 mod timeutil; // Dates without a date library
@@ -67,6 +67,7 @@ const MODES: &[Mode] = &[
     Mode { flag: "--recent", argument: "[days]", required: false, kind: Kind::Tool, summary: "notes changed in git lately, as recent_changes sees it", run: run_recent },
     Mode { flag: "--find", argument: "<description>", required: true, kind: Kind::Tool, summary: "the one note that matches, or none: cosine shortlist, Jev picks", run: run_find },
     Mode { flag: "--smoke", argument: "", required: false, kind: Kind::Tool, summary: "one live chat call and one embedding call, to prove the keys work", run: run_smoke },
+    Mode { flag: "--index-chunks", argument: "", required: false, kind: Kind::Experiment, summary: "split notes into ~500-char chunks and embed them for --compare (~$0.01 once, cached after)", run: run_index_chunks },
     Mode { flag: "--compare", argument: "<description>", required: true, kind: Kind::Experiment, summary: "RAG vs RAG + Jev (top 10 and 30) vs RAG + Qwen vs pure Jev vs head to head, with time and cost (~$0.05)", run: run_compare },
 ];
 
@@ -228,6 +229,21 @@ fn run_index(config: &Config, _no_argument: &str) -> MainResult<()> {
         stats.notes, stats.links, stats.unresolved, stats.embedded, stats.cached, stats.truncated
     );
     report_conflicts(&stats.conflicts);
+    Ok(())
+}
+
+// The chunk index is an experiment beside the whole-note one: --compare reads
+// it, the bot does not. Rerun after notes change; unchanged chunks are cached.
+fn run_index_chunks(config: &Config, _no_argument: &str) -> MainResult<()> {
+    let client = api::new_embed_client(
+        config.openrouter_api_key.clone(),
+        config.embed_model.clone(),
+    );
+    let stats = index::rebuild_chunks(config, &client)?;
+    println!(
+        "  chunks:   {} notes into {} chunks, {} embedded, {} cached",
+        stats.notes, stats.chunks, stats.embedded, stats.cached
+    );
     Ok(())
 }
 

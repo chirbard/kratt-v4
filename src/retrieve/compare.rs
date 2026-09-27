@@ -17,6 +17,11 @@ const SHORTLIST: usize = 10;
 // while the full scan did at ~70x the price. A wider shortlist is the cheap
 // fix to test.
 const WIDE_SHORTLIST: usize = 30;
+// Chunks are ~500 characters against a note excerpt's 3,000, so Jev can read
+// a far deeper chunk shortlist for the same money. The second labelled query
+// sat at chunk #45: the embedding model missed the meaning, not the line, so
+// only depth -- or the full scan -- reaches it.
+const CHUNK_SHORTLIST: usize = 100;
 const SHOWN: usize = 10;
 // Measured 2026-09-27: each request costs a fixed ~260 input tokens, each
 // question ~56 more, and Estonian notes run ~2.3 characters per token. 50k
@@ -53,6 +58,8 @@ pub struct Comparison {
     pub listings: Vec<Listing>,
     // Every note in cosine order, so each listed note can show where cosine put it.
     pub cosine_order: Vec<String>,
+    // The same by best chunk; empty when the chunk index was never built.
+    pub chunk_order: Vec<String>,
 }
 
 pub struct Readers<'clients> {
@@ -77,16 +84,83 @@ pub fn compare(
     };
     let first = rag_listing(&rag, &rag_step);
     let candidates = find::load_candidates(config, &rag.hits);
-    let second = rag_plus_jev(decider, description, &candidates, &rag_step);
+    let second = rag_plus_jev(decider, description, &candidates, &rag_step, &jev_title(candidates.len()));
     let wide = load_paths(config, &first_paths(&rag.order, WIDE_SHORTLIST));
-    let second_wide = rag_plus_jev(decider, description, &wide, &rag_step);
+    let second_wide = rag_plus_jev(decider, description, &wide, &rag_step, &jev_title(wide.len()));
     let qwen = rag_plus_reranker(readers.reranker, description, &candidates, &rag_step);
+    let (chunk_lists, chunk_order) = chunk_listings(config, decider, description, &rag, &rag_step)?;
     let third = pure_jev(config, decider, description)?;
     let fourth = head_to_head(config, decider, description, &first, &third);
-    Ok(Comparison {
-        listings: vec![first, second, second_wide, qwen, third, fourth],
-        cosine_order: rag.order,
-    })
+    let mut listings = vec![first, second, second_wide, qwen];
+    listings.extend(chunk_lists);
+    listings.push(third);
+    listings.push(fourth);
+    Ok(Comparison { listings, cosine_order: rag.order, chunk_order })
+}
+
+// Chunk RAG reuses RAG's query embedding, so it adds local scoring only; Jev
+// then reads each shortlisted note's best chunk rather than its first 3,000
+// characters -- the part cosine found, wherever it sits in the note.
+fn chunk_listings(
+    config: &Config,
+    decider: &dyn DecisionClient,
+    description: &str,
+    rag: &super::Ranking,
+    rag_step: &Step,
+) -> Result<(Vec<Listing>, Vec<String>), Box<dyn Error + Send + Sync>> {
+    let started = Instant::now();
+    let connection = crate::db::open_connection()?;
+    let hits = match super::chunks::rank_by_chunks(&connection, &config.embed_model, &rag.query_vector)? {
+        Some(hits) => hits,
+        None => return Ok((vec![chunk_index_missing()], Vec::new())),
+    };
+    let chunk_step = Step { name: "chunk scoring", cost: Some(0.0), millis: started.elapsed().as_millis(), requests: 0 };
+    let mut order = Vec::new();
+    let mut entries = Vec::new();
+    for hit in &hits {
+        order.push(hit.path.clone());
+        entries.push((f64::from(hit.score), hit.path.clone()));
+    }
+    let chunk_list = Listing {
+        title: format!("Chunk RAG -- each note scored by its best chunk (up to {} characters)", crate::index::CHUNK_MAX_CHARS),
+        entries,
+        steps: vec![rag_step.clone(), chunk_step.clone()],
+        unscored: 0,
+        remarks: Vec::new(),
+    };
+    let candidates = best_chunk_candidates(&hits, CHUNK_SHORTLIST);
+    let title = format!("Chunk RAG + Jev -- Jev reads the best chunk of chunk RAG's top {}", candidates.len());
+    let mut with_jev = rag_plus_jev(decider, description, &candidates, &chunk_step, &title);
+    with_jev.steps.insert(0, rag_step.clone());
+    Ok((vec![chunk_list, with_jev], order))
+}
+
+fn best_chunk_candidates(hits: &[super::chunks::ChunkHit], count: usize) -> Vec<Candidate> {
+    let mut candidates = Vec::new();
+    let mut index = 0usize;
+    while index < hits.len() && index < count {
+        candidates.push(Candidate {
+            path: hits[index].path.clone(),
+            excerpt: hits[index].text.clone(),
+            cosine: hits[index].score,
+        });
+        index += 1;
+    }
+    candidates
+}
+
+fn chunk_index_missing() -> Listing {
+    Listing {
+        title: String::from("Chunk RAG -- skipped"),
+        entries: Vec::new(),
+        steps: Vec::new(),
+        unscored: 0,
+        remarks: vec![String::from("no chunk index yet -- run kratt-v4 --index-chunks once (about a cent)")],
+    }
+}
+
+fn jev_title(count: usize) -> String {
+    format!("RAG + Jev -- Jev scores cosine's top {count}")
 }
 
 fn first_paths(order: &[String], count: usize) -> Vec<String> {
@@ -120,12 +194,13 @@ fn rag_plus_jev(
     description: &str,
     candidates: &[Candidate],
     rag_step: &Step,
+    title: &str,
 ) -> Listing {
     let started = Instant::now();
     let batches = pack_batches(candidates, BATCH_CHAR_BUDGET);
     let results = score_in_parallel(decider, description, candidates, &batches);
     let mut listing = Listing {
-        title: format!("RAG + Jev -- Jev scores cosine's top {}", candidates.len()),
+        title: title.to_string(),
         entries: Vec::new(),
         steps: Vec::new(),
         unscored: 0,
@@ -577,12 +652,10 @@ fn add_cost(total: Option<f64>, part: Option<f64>) -> Option<f64> {
 // Every note shows where cosine ranked it: a note another method found at
 // cosine #14 is fixed by a wider shortlist; one at #700 needs the full scan.
 pub fn render_comparison(description: &str, comparison: &Comparison) -> String {
-    let mut cosine_rank = HashMap::new();
-    let mut index = 0usize;
-    while index < comparison.cosine_order.len() {
-        cosine_rank.insert(comparison.cosine_order[index].clone(), index + 1);
-        index += 1;
-    }
+    let ranks = Ranks {
+        cosine: rank_map(&comparison.cosine_order),
+        chunk: rank_map(&comparison.chunk_order),
+    };
     let mut out = format!(
         "\"{description}\"\n\nJev and Qwen read each note's path and first {} characters; cosine embedded up to {}.\n",
         find::OPTION_MAX_CHARS,
@@ -590,13 +663,28 @@ pub fn render_comparison(description: &str, comparison: &Comparison) -> String {
     );
     let mut first = true;
     for listing in &comparison.listings {
-        out.push_str(&render_listing(listing, &cosine_rank, first));
+        out.push_str(&render_listing(listing, &ranks, first));
         first = false;
     }
     out
 }
 
-fn render_listing(listing: &Listing, cosine_rank: &HashMap<String, usize>, is_cosine: bool) -> String {
+struct Ranks {
+    cosine: HashMap<String, usize>,
+    chunk: HashMap<String, usize>,
+}
+
+fn rank_map(order: &[String]) -> HashMap<String, usize> {
+    let mut ranks = HashMap::new();
+    let mut index = 0usize;
+    while index < order.len() {
+        ranks.insert(order[index].clone(), index + 1);
+        index += 1;
+    }
+    ranks
+}
+
+fn render_listing(listing: &Listing, ranks: &Ranks, is_cosine: bool) -> String {
     let mut out = format!("\n{}\n", listing.title);
     out.push_str(&render_steps(&listing.steps));
     if listing.unscored > 0 {
@@ -609,7 +697,7 @@ fn render_listing(listing: &Listing, cosine_rank: &HashMap<String, usize>, is_co
     while index < listing.entries.len() && index < SHOWN {
         let (score, path) = &listing.entries[index];
         let rank = rank_label(&listing.entries, index);
-        let cosine = if is_cosine { String::new() } else { cosine_label(cosine_rank, path) };
+        let cosine = if is_cosine { String::new() } else { rank_labels(ranks, path) };
         out.push_str(&format!("  {rank:>3} {score:.3}  {path}{cosine}\n"));
         index += 1;
     }
@@ -629,10 +717,14 @@ fn rank_label(entries: &[(f64, String)], index: usize) -> String {
     format!("{}.", place + 1)
 }
 
-fn cosine_label(cosine_rank: &HashMap<String, usize>, path: &str) -> String {
-    match cosine_rank.get(path) {
-        Some(rank) if *rank > SHORTLIST => format!("   <- cosine #{rank}, outside RAG top {SHORTLIST}"),
-        Some(rank) => format!("   (cosine #{rank})"),
+fn rank_labels(ranks: &Ranks, path: &str) -> String {
+    let chunk = match ranks.chunk.get(path) {
+        Some(rank) => format!(", chunk #{rank}"),
+        None => String::new(),
+    };
+    match ranks.cosine.get(path) {
+        Some(rank) if *rank > SHORTLIST => format!("   <- cosine #{rank}, outside RAG top {SHORTLIST}{chunk}"),
+        Some(rank) => format!("   (cosine #{rank}{chunk})"),
         None => String::from("   <- not in the cosine index"),
     }
 }

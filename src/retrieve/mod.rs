@@ -1,4 +1,5 @@
 mod backlinks;
+mod chunks;
 mod compare;
 mod find;
 mod format;
@@ -74,6 +75,8 @@ pub struct Ranking {
     pub hits: Vec<Hit>,
     pub order: Vec<String>,
     pub cost: Option<f64>,
+    // Kept so the chunk index can be searched with the same query embedding.
+    pub query_vector: Vec<f32>,
 }
 
 // Same search, with what the query embedding cost -- so the RAG list in
@@ -106,6 +109,7 @@ pub fn search_costed(
         hits: attach_backlinks(&connection, candidates)?,
         order,
         cost: embedded.cost,
+        query_vector,
     })
 }
 

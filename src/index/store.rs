@@ -70,7 +70,7 @@ async fn replace_rows(
     Ok(())
 }
 
-async fn insert_vectors(
+pub(super) async fn insert_vectors(
     connection: &Connection,
     vectors: &[NewVector],
 ) -> Result<(), Box<dyn Error + Send + Sync>> {

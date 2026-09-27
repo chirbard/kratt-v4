@@ -1,3 +1,5 @@
+mod chunk;
+mod chunks;
 mod embed;
 mod hash;
 mod parse;
@@ -6,6 +8,9 @@ mod store;
 mod walk;
 
 pub const EMBED_MAX_CHARS: usize = 24_000;
+
+pub use chunk::CHUNK_MAX_CHARS;
+pub use chunks::rebuild_chunks;
 
 use std::error::Error;
 use std::path::Path;
