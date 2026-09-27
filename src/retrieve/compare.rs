@@ -1,11 +1,11 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::time::Instant;
 
 use turso::Connection;
 
 use super::find::{self, Candidate};
-use crate::api::{ChoiceQuestion, Costed, DecisionClient, EmbeddingClient};
+use crate::api::{ChoiceQuestion, Costed, DecisionClient, EmbeddingClient, RerankClient};
 use crate::config::Config;
 
 // An experiment, not the product path: --find stays the cheap everyday search.
@@ -44,14 +44,26 @@ pub struct Listing {
     pub remarks: Vec<String>,
 }
 
+pub struct Comparison {
+    pub listings: Vec<Listing>,
+    // Every note in cosine order, so each listed note can show where cosine put it.
+    pub cosine_order: Vec<String>,
+}
+
+pub struct Readers<'clients> {
+    pub embed: &'clients dyn EmbeddingClient,
+    pub decider: &'clients dyn DecisionClient,
+    pub reranker: &'clients dyn RerankClient,
+}
+
 pub fn compare(
     config: &Config,
-    embed: &dyn EmbeddingClient,
-    decider: &dyn DecisionClient,
+    readers: &Readers,
     description: &str,
-) -> Result<Vec<Listing>, Box<dyn Error + Send + Sync>> {
+) -> Result<Comparison, Box<dyn Error + Send + Sync>> {
+    let decider = readers.decider;
     let started = Instant::now();
-    let rag = super::search_costed(config, embed, description, SHORTLIST)?;
+    let rag = super::search_costed(config, readers.embed, description, SHORTLIST)?;
     let rag_step = Step {
         name: "RAG",
         cost: rag.cost,
@@ -59,15 +71,20 @@ pub fn compare(
         requests: 1,
     };
     let first = rag_listing(&rag, &rag_step);
-    let second = rag_plus_jev(config, decider, description, &rag, &rag_step);
+    let candidates = find::load_candidates(config, &rag.hits);
+    let second = rag_plus_jev(decider, description, &candidates, &rag_step);
+    let qwen = rag_plus_reranker(readers.reranker, description, &candidates, &rag_step);
     let third = pure_jev(config, decider, description)?;
     let fourth = head_to_head(config, decider, description, &first, &third);
-    Ok(vec![first, second, third, fourth])
+    Ok(Comparison {
+        listings: vec![first, second, qwen, third, fourth],
+        cosine_order: rag.order,
+    })
 }
 
-fn rag_listing(rag: &Costed<Vec<super::Hit>>, rag_step: &Step) -> Listing {
+fn rag_listing(rag: &super::Ranking, rag_step: &Step) -> Listing {
     let mut entries = Vec::new();
-    for hit in &rag.value {
+    for hit in &rag.hits {
         entries.push((f64::from(hit.score), hit.path.clone()));
     }
     Listing {
@@ -82,15 +99,13 @@ fn rag_listing(rag: &Costed<Vec<super::Hit>>, rag_step: &Step) -> Listing {
 // Jev re-scores exactly cosine's shortlist, so its time and cost include the
 // RAG step it depends on.
 fn rag_plus_jev(
-    config: &Config,
     decider: &dyn DecisionClient,
     description: &str,
-    rag: &Costed<Vec<super::Hit>>,
+    candidates: &[Candidate],
     rag_step: &Step,
 ) -> Listing {
     let started = Instant::now();
-    let candidates = find::load_candidates(config, &rag.value);
-    let result = score_range(decider, description, &candidates, (0, candidates.len()));
+    let result = score_range(decider, description, candidates, (0, candidates.len()));
     let mut listing = Listing {
         title: format!("RAG + Jev -- Jev scores cosine's top {}", candidates.len()),
         entries: Vec::new(),
@@ -98,7 +113,7 @@ fn rag_plus_jev(
         unscored: 0,
         remarks: Vec::new(),
     };
-    merge_result(&mut listing, &candidates, &result);
+    merge_result(&mut listing, candidates, &result);
     listing.steps = vec![
         rag_step.clone(),
         Step {
@@ -109,6 +124,43 @@ fn rag_plus_jev(
         },
     ];
     sort_best_first(&mut listing.entries);
+    listing
+}
+
+// The baseline Jev must beat: a dedicated reranker on exactly the notes and
+// text Jev re-scores. Beating cosine only shows that reading query and note
+// together helps, not that the reader should be Jev.
+fn rag_plus_reranker(
+    reranker: &dyn RerankClient,
+    description: &str,
+    candidates: &[Candidate],
+    rag_step: &Step,
+) -> Listing {
+    let started = Instant::now();
+    let mut documents = Vec::new();
+    for candidate in candidates {
+        documents.push(find::note_text(candidate));
+    }
+    let result = match reranker.rerank(description, &documents) {
+        Ok(scored) => BatchResult { range: (0, candidates.len()), scores: Some(scored.value), cost: scored.cost },
+        Err(err) => {
+            eprintln!("compare: rerank failed: {err}");
+            BatchResult { range: (0, candidates.len()), scores: None, cost: None }
+        }
+    };
+    let mut listing = Listing {
+        title: format!("RAG + Qwen -- a dedicated reranker scores cosine's top {}", candidates.len()),
+        entries: Vec::new(),
+        steps: Vec::new(),
+        unscored: 0,
+        remarks: Vec::new(),
+    };
+    merge_result(&mut listing, candidates, &result);
+    sort_best_first(&mut listing.entries);
+    listing.steps = vec![
+        rag_step.clone(),
+        Step { name: "rerank", cost: result.cost, millis: started.elapsed().as_millis(), requests: 1 },
+    ];
     listing
 }
 
@@ -500,23 +552,29 @@ fn add_cost(total: Option<f64>, part: Option<f64>) -> Option<f64> {
     }
 }
 
-// The mark is the point of the pure scan: a note Jev ranks highly that cosine
-// never shortlisted is one that RAG + Jev could not have found either.
-pub fn render_comparison(description: &str, listings: &[Listing]) -> String {
-    let mut in_rag = HashSet::new();
-    if let Some(rag) = listings.first() {
-        for entry in &rag.entries {
-            in_rag.insert(entry.1.clone());
-        }
+// Every note shows where cosine ranked it: a note another method found at
+// cosine #14 is fixed by a wider shortlist; one at #700 needs the full scan.
+pub fn render_comparison(description: &str, comparison: &Comparison) -> String {
+    let mut cosine_rank = HashMap::new();
+    let mut index = 0usize;
+    while index < comparison.cosine_order.len() {
+        cosine_rank.insert(comparison.cosine_order[index].clone(), index + 1);
+        index += 1;
     }
-    let mut out = format!("\"{description}\"\n");
-    for listing in listings {
-        out.push_str(&render_listing(listing, &in_rag));
+    let mut out = format!(
+        "\"{description}\"\n\nJev and Qwen read each note's path and first {} characters; cosine embedded up to {}.\n",
+        find::OPTION_MAX_CHARS,
+        crate::index::EMBED_MAX_CHARS
+    );
+    let mut first = true;
+    for listing in &comparison.listings {
+        out.push_str(&render_listing(listing, &cosine_rank, first));
+        first = false;
     }
     out
 }
 
-fn render_listing(listing: &Listing, in_rag: &HashSet<String>) -> String {
+fn render_listing(listing: &Listing, cosine_rank: &HashMap<String, usize>, is_cosine: bool) -> String {
     let mut out = format!("\n{}\n", listing.title);
     out.push_str(&render_steps(&listing.steps));
     if listing.unscored > 0 {
@@ -528,11 +586,33 @@ fn render_listing(listing: &Listing, in_rag: &HashSet<String>) -> String {
     let mut index = 0usize;
     while index < listing.entries.len() && index < SHOWN {
         let (score, path) = &listing.entries[index];
-        let mark = if in_rag.contains(path) { "" } else { "   <- not in RAG top 10" };
-        out.push_str(&format!("  {:>2}. {score:.3}  {path}{mark}\n", index + 1));
+        let rank = rank_label(&listing.entries, index);
+        let cosine = if is_cosine { String::new() } else { cosine_label(cosine_rank, path) };
+        out.push_str(&format!("  {rank:>3} {score:.3}  {path}{cosine}\n"));
         index += 1;
     }
     out
+}
+
+// Equal scores share a place, printed "2=": a tie is not an order.
+fn rank_label(entries: &[(f64, String)], index: usize) -> String {
+    let mut place = index;
+    while place > 0 && (entries[place - 1].0 - entries[index].0).abs() < 1e-9 {
+        place -= 1;
+    }
+    let tied_after = index + 1 < entries.len() && (entries[index + 1].0 - entries[index].0).abs() < 1e-9;
+    if place < index || tied_after {
+        return format!("{}=", place + 1);
+    }
+    format!("{}.", place + 1)
+}
+
+fn cosine_label(cosine_rank: &HashMap<String, usize>, path: &str) -> String {
+    match cosine_rank.get(path) {
+        Some(rank) if *rank > SHORTLIST => format!("   <- cosine #{rank}, outside RAG top {SHORTLIST}"),
+        Some(rank) => format!("   (cosine #{rank})"),
+        None => String::from("   <- not in the cosine index"),
+    }
 }
 
 // One step prints on one line. Several print as sums, so a list that builds on

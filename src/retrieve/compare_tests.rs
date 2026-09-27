@@ -4,6 +4,7 @@ use std::sync::Mutex;
 use serde_json::Value;
 
 use super::*;
+use crate::api::RerankClient;
 
 // Scores a note 0.9 if its text mentions "portugal", else 0.1; fails any
 // request whose notes mention "broken". Counts requests, so parallel batching
@@ -144,12 +145,26 @@ fn sample_render() -> String {
     };
     let head_to_head = Listing {
         title: String::from("Head to head"),
-        entries: vec![(1.0, String::from("notes/Olecus.md")), (0.2, String::from("notes/norra.md"))],
+        entries: vec![
+            (0.969, String::from("notes/Olecus.md")),
+            (0.969, String::from("notes/sample.md")),
+            (0.2, String::from("notes/norra.md")),
+            (0.1, String::from("notes/ghost.md")),
+        ],
         steps: vec![step("RAG", Some(0.000_000_008), 310, 1), step("pure Jev", Some(0.029), 2960, 40), step("pairs", Some(0.014), 1730, 23)],
         unscored: 3,
         remarks: vec![String::from("14 of 171 pairs got a different winner when the order was swapped")],
     };
-    render_comparison("company with vector search", &[rag, head_to_head])
+    let mut cosine_order = vec![String::from("notes/norra.md")];
+    let mut filler = 2usize;
+    while filler < 14 {
+        cosine_order.push(format!("notes/filler{filler}.md"));
+        filler += 1;
+    }
+    cosine_order.push(String::from("notes/Olecus.md"));
+    cosine_order.push(String::from("notes/sample.md"));
+    let comparison = Comparison { listings: vec![rag, head_to_head], cosine_order };
+    render_comparison("company with vector search", &comparison)
 }
 
 #[test]
@@ -177,12 +192,30 @@ fn one_unknown_step_makes_the_total_unknown() {
     assert_eq!(totals.requests, 3);
 }
 
-// The mark is what the pure scan is for: a note cosine never shortlisted.
+// A note another method found is placed in cosine's full ranking: #14 and
+// #700 call for different fixes.
 #[test]
-fn render_marks_notes_that_cosine_never_shortlisted() {
+fn every_listed_note_shows_its_cosine_rank() {
     let rendered = sample_render();
-    assert!(rendered.contains("notes/Olecus.md   <- not in RAG top 10"));
-    assert!(!rendered.contains("notes/norra.md   <-"));
+    assert!(rendered.contains("notes/Olecus.md   <- cosine #14, outside RAG top 10"));
+    assert!(rendered.contains("notes/norra.md   (cosine #1)"));
+    assert!(rendered.contains("notes/ghost.md   <- not in the cosine index"));
+    // The cosine list itself does not repeat its own rank.
+    assert!(!rendered.contains("RAG\n  0.31 s  ·  <$0.000001  ·  1 request\n   1. 0.300  notes/norra.md   (cosine"));
+}
+
+// 31/32 against 31/32 is a tie, and is printed as one.
+#[test]
+fn equal_scores_share_a_place() {
+    let rendered = sample_render();
+    assert!(rendered.contains(" 1= 0.969  notes/Olecus.md"));
+    assert!(rendered.contains(" 1= 0.969  notes/sample.md"));
+    assert!(rendered.contains(" 3. 0.200  notes/norra.md"));
+}
+
+#[test]
+fn the_text_each_reader_saw_is_stated_up_front() {
+    assert!(sample_render().contains("first 3000 characters; cosine embedded up to 24000"));
 }
 
 #[test]
@@ -250,4 +283,41 @@ fn head_to_head_ranks_the_note_that_wins_its_comparisons_first() {
     assert_eq!(tally.contradictions, 1);
     assert_eq!(tally.both_answered, 3);
     assert!(tally.cost.is_some());
+}
+
+// Fake reranker: favours the note mentioning "portugal", or fails when told to.
+struct FakeReranker {
+    fail: bool,
+}
+
+impl RerankClient for FakeReranker {
+    fn rerank(&self, _query: &str, documents: &[String]) -> Result<Costed<Vec<f64>>, Box<dyn Error + Send + Sync>> {
+        if self.fail {
+            return Err("rerank offline".into());
+        }
+        let mut scores = Vec::new();
+        for document in documents {
+            scores.push(if document.contains("portugal") { 0.8 } else { 0.01 });
+        }
+        Ok(Costed { value: scores, cost: Some(0.0001) })
+    }
+}
+
+#[test]
+fn the_reranker_scores_the_same_shortlist_and_is_priced_on_top_of_rag() {
+    let candidates = vec![candidate("notes/norra.md", 5), candidate("notes/portugal.md", 5)];
+    let rag_step = step("RAG", Some(0.0), 300, 1);
+    let listing = rag_plus_reranker(&FakeReranker { fail: false }, "trip", &candidates, &rag_step);
+    assert_eq!(listing.entries[0].1, "notes/portugal.md");
+    assert_eq!(listing.steps.len(), 2);
+    assert_eq!(listing.steps[1].name, "rerank");
+}
+
+#[test]
+fn a_failed_rerank_leaves_its_notes_unscored() {
+    let candidates = vec![candidate("notes/norra.md", 5)];
+    let listing = rag_plus_reranker(&FakeReranker { fail: true }, "trip", &candidates, &step("RAG", Some(0.0), 1, 1));
+    assert!(listing.entries.is_empty());
+    assert_eq!(listing.unscored, 1);
+    assert!(listing.steps[1].cost.is_none());
 }

@@ -99,6 +99,9 @@ fn call_summary(
     if let Some(questions) = request["questions"].as_object() {
         summary.push_str(&render_decision_request(&request["state"], questions));
     }
+    if let Some(documents) = request["documents"].as_array() {
+        summary.push_str(&render_rerank_request(&request["query"], documents));
+    }
     summary.push_str(&render_outcome(outcome));
     summary
 }
@@ -157,6 +160,9 @@ fn render_outcome(outcome: &Result<Value, String>) -> String {
     if let Some(answers) = response["answers"].as_object() {
         return render_decision_answers(answers, response);
     }
+    if let Some(results) = response["results"].as_array() {
+        return render_rerank_results(results, response);
+    }
     let message = &response["choices"][0]["message"];
     let mut rendered = String::from("\n-- reply\n");
     if let Some(content) = message["content"].as_str() {
@@ -170,6 +176,33 @@ fn render_outcome(outcome: &Result<Value, String>) -> String {
                 call["function"]["arguments"].as_str().unwrap_or("")
             ));
         }
+    }
+    if let Some(usage) = response.get("usage") {
+        rendered.push_str(&format!("    [usage {usage}]\n"));
+    }
+    rendered
+}
+
+// Rerank calls carry a query and documents; every document is printed with
+// its index, and the results list which index got which score.
+fn render_rerank_request(query: &Value, documents: &[Value]) -> String {
+    let mut rendered = format!("\n-- query\n{}", indent(&text_of(query)));
+    let mut index = 0usize;
+    while index < documents.len() {
+        rendered.push_str(&format!("    [document {index}]\n{}", indent(&indent(&text_of(&documents[index])))));
+        index += 1;
+    }
+    rendered
+}
+
+fn render_rerank_results(results: &[Value], response: &Value) -> String {
+    let mut rendered = String::from("\n-- scores\n");
+    for result in results {
+        rendered.push_str(&format!(
+            "    document {}: {}\n",
+            result["index"],
+            result["relevance_score"]
+        ));
     }
     if let Some(usage) = response.get("usage") {
         rendered.push_str(&format!("    [usage {usage}]\n"));

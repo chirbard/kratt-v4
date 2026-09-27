@@ -13,7 +13,7 @@ use crate::config::Config;
 const SHORTLIST: usize = 10;
 // Keeps ten options well inside Jev's 32k window on OpenRouter; the longest
 // real notes are ~8k tokens on their own.
-const OPTION_MAX_CHARS: usize = 3_000;
+pub(super) const OPTION_MAX_CHARS: usize = 3_000;
 const NONE_LABEL: &str = "none";
 const GUARD_CUTOFF: f64 = 0.5;
 
@@ -225,7 +225,12 @@ pub(super) fn excerpt(body: &str) -> String {
 pub fn render_found(found: &Found) -> String {
     let mut out = match &found.path {
         Some(path) => format!("Jev's pick: {path}\n{}", guard_line(found.guard)),
-        None => String::from("Jev's pick: none -- no note about that.\n"),
+        // Jev saw only the shortlist, so "none" is about those notes -- not
+        // proof that the vault has nothing.
+        None => format!(
+            "Jev's pick: none -- none of the {} shortlisted notes matched.\n",
+            found.shortlist.len()
+        ),
     };
     out.push_str(&render_jev_ranking(&found.shortlist));
     out.push_str(&render_cosine_ranking(&found.shortlist));

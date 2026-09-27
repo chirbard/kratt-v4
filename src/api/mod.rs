@@ -2,12 +2,14 @@ mod chat;
 mod embed;
 mod jev;
 mod logbook;
+mod rerank;
 
 use std::error::Error;
 
 const OPENROUTER_CHAT_URL: &str = "https://openrouter.ai/api/v1/chat/completions";
 const OPENROUTER_EMBED_URL: &str = "https://openrouter.ai/api/v1/embeddings";
 const OPENROUTER_SYSTEM_ONE_URL: &str = "https://openrouter.ai/api/v1/systemone";
+const OPENROUTER_RERANK_URL: &str = "https://openrouter.ai/api/v1/rerank";
 
 // Plain completion stays for smoke checks; gateway conversations use the
 // bounded tool-calling method below. Neither path streams.
@@ -96,6 +98,20 @@ pub trait DecisionClient: Send + Sync {
         state: &str,
         questions: &[ChoiceQuestion],
     ) -> Result<Costed<Vec<String>>, Box<dyn Error + Send + Sync>>;
+}
+
+// Scores each document's relevance to the query, one number per document in
+// input order. Used only by --compare, as the baseline for Jev.
+pub trait RerankClient: Send + Sync {
+    fn rerank(
+        &self,
+        query: &str,
+        documents: &[String],
+    ) -> Result<Costed<Vec<f64>>, Box<dyn Error + Send + Sync>>;
+}
+
+pub fn new_rerank_client(api_key: String, model: String) -> impl RerankClient {
+    rerank::OpenRouterRerankClient::new(api_key, model)
 }
 
 pub fn new_chat_client(api_key: String, model: String) -> impl ChatClient {

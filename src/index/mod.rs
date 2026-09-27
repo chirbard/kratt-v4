@@ -5,7 +5,7 @@ mod resolve;
 mod store;
 mod walk;
 
-const EMBED_MAX_CHARS: usize = 24_000;
+pub const EMBED_MAX_CHARS: usize = 24_000;
 
 use std::error::Error;
 use std::path::Path;

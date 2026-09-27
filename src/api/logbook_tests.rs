@@ -78,3 +78,16 @@ fn a_decision_call_shows_state_every_option_and_the_answer() {
     assert!(summary.contains("\"choice\":\"n1\""));
     assert!(summary.contains("input_tokens"));
 }
+
+#[test]
+fn a_rerank_call_shows_query_every_document_and_the_scores() {
+    let request = json!({"model": "qwen/qwen3-reranker-8b", "query": "winter tyres",
+        "documents": ["notes/Cars/rehvid.md\n\nnaastrehvid", "notes/Toit/supp.md\n\nhernesupp"]});
+    let response = json!({"results": [{"index": 0, "relevance_score": 0.91}], "usage": {"cost": 0.00003}});
+    let summary = call_summary(5, &request, &Ok(response), 300);
+    assert!(summary.contains("-- query"));
+    assert!(summary.contains("[document 1]"));
+    assert!(summary.contains("notes/Toit/supp.md"));
+    assert!(summary.contains("document 0: 0.91"));
+    assert!(summary.contains("cost"));
+}

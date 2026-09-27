@@ -6,6 +6,7 @@ fn dummy_config() -> Config {
         chat_model: String::from("unused"),
         embed_model: String::from("unused"),
         jev_model: String::from("unused"),
+        rerank_model: String::from("unused"),
         telegram_bot_token: String::from("unused"),
         telegram_allowed_chat_ids: vec![1],
         vault_path: String::from("/nonexistent"),

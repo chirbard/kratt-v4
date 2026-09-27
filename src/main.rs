@@ -67,7 +67,7 @@ const MODES: &[Mode] = &[
     Mode { flag: "--recent", argument: "[days]", required: false, kind: Kind::Tool, summary: "notes changed in git lately, as recent_changes sees it", run: run_recent },
     Mode { flag: "--find", argument: "<description>", required: true, kind: Kind::Tool, summary: "the one note that matches, or none: cosine shortlist, Jev picks", run: run_find },
     Mode { flag: "--smoke", argument: "", required: false, kind: Kind::Tool, summary: "one live chat call and one embedding call, to prove the keys work", run: run_smoke },
-    Mode { flag: "--compare", argument: "<description>", required: true, kind: Kind::Experiment, summary: "RAG vs RAG + Jev vs pure Jev vs head to head, with time and cost (~$0.04)", run: run_compare },
+    Mode { flag: "--compare", argument: "<description>", required: true, kind: Kind::Experiment, summary: "RAG vs RAG + Jev vs RAG + Qwen vs pure Jev vs head to head, with time and cost (~$0.05)", run: run_compare },
 ];
 
 fn main() -> MainResult<()> {
@@ -177,8 +177,9 @@ fn run_find(config: &Config, description: &str) -> MainResult<()> {
 }
 
 // `--compare <description>` runs the experiment behind --find: plain RAG, RAG
-// re-scored by Jev, and Jev scoring every note, each with its measured time
-// and reported cost. Sends every note's excerpt on each run -- ~$0.04.
+// re-scored by Jev and by a dedicated reranker, Jev scoring every note, and a
+// head-to-head of the leaders -- each with measured time and reported cost.
+// Sends every note's excerpt on each run -- ~$0.05.
 fn run_compare(config: &Config, description: &str) -> MainResult<()> {
     let embed = api::new_embed_client(
         config.openrouter_api_key.clone(),
@@ -188,8 +189,17 @@ fn run_compare(config: &Config, description: &str) -> MainResult<()> {
         config.openrouter_api_key.clone(),
         config.jev_model.clone(),
     );
-    let listings = retrieve::compare(config, &embed, &decider, description)?;
-    println!("{}", retrieve::render_comparison(description, &listings));
+    let reranker = api::new_rerank_client(
+        config.openrouter_api_key.clone(),
+        config.rerank_model.clone(),
+    );
+    let readers = retrieve::Readers {
+        embed: &embed,
+        decider: &decider,
+        reranker: &reranker,
+    };
+    let comparison = retrieve::compare(config, &readers, description)?;
+    println!("{}", retrieve::render_comparison(description, &comparison));
     Ok(())
 }
 

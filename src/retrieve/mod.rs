@@ -11,11 +11,11 @@ use std::path::Path;
 
 use turso::{Connection, Value};
 
-use crate::api::{Costed, EmbeddingClient};
+use crate::api::EmbeddingClient;
 use crate::config::Config;
 use crate::vault;
 
-pub use compare::{compare, render_comparison};
+pub use compare::{Readers, compare, render_comparison};
 pub use find::{find, render_found};
 pub use format::{render_note, render_results};
 
@@ -64,7 +64,16 @@ pub fn search(
     query: &str,
     limit: usize,
 ) -> Result<Vec<Hit>, Box<dyn Error + Send + Sync>> {
-    Ok(search_costed(config, client, query, limit)?.value)
+    Ok(search_costed(config, client, query, limit)?.hits)
+}
+
+// A search with everything --compare needs to judge it: the top hits, every
+// note's path in cosine order (so a note another method found can be placed --
+// 11th and 700th call for different fixes), and what the embedding cost.
+pub struct Ranking {
+    pub hits: Vec<Hit>,
+    pub order: Vec<String>,
+    pub cost: Option<f64>,
 }
 
 // Same search, with what the query embedding cost -- so the RAG list in
@@ -74,7 +83,7 @@ pub fn search_costed(
     client: &dyn EmbeddingClient,
     query: &str,
     limit: usize,
-) -> Result<Costed<Vec<Hit>>, Box<dyn Error + Send + Sync>> {
+) -> Result<Ranking, Box<dyn Error + Send + Sync>> {
     let connection = crate::db::open_connection()?;
     let embedded = client.embed_costed(&[query.to_string()])?;
     let query_vector = match embedded.value.first() {
@@ -88,9 +97,14 @@ pub fn search_costed(
             .partial_cmp(&left.score)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
+    let mut order = Vec::new();
+    for candidate in &candidates {
+        order.push(candidate.path.clone());
+    }
     candidates.truncate(limit);
-    Ok(Costed {
-        value: attach_backlinks(&connection, candidates)?,
+    Ok(Ranking {
+        hits: attach_backlinks(&connection, candidates)?,
+        order,
         cost: embedded.cost,
     })
 }

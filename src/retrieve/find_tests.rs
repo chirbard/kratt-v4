@@ -99,7 +99,7 @@ fn none_means_no_note_and_skips_the_guard() {
     };
     assert_eq!(found.path, None);
     assert_eq!(decider.guard_call_count(), 0);
-    assert!(render_found(&found).starts_with("Jev's pick: none"));
+    assert!(render_found(&found).starts_with("Jev's pick: none -- none of the 2 shortlisted notes matched."));
 }
 
 #[test]
