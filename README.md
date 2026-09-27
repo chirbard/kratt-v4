@@ -3,13 +3,15 @@
 A reader over my Obsidian vault that answers over Telegram. It points me at my
 own notes and finds connections between them. It never edits them.
 
+**New here? Open this repo with your AI and ask it to explain the project,
+starting from `src/main.rs`.**
+
 This README deliberately says almost nothing, so it cannot go out of date.
 The code describes itself:
 
 - **`cargo run -- --help`** lists every way to run it. The list is generated
   from the same table the program dispatches on, so it is always current.
 - **`src/main.rs`** is the map: one line per module, then the mode table.
-  Point your AI at it and ask what you want to know.
 - **`CLAUDE.md`** holds the rules for coding agents working in this repo.
 - **`.env.example`** lists every setting.
 
