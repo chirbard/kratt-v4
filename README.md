@@ -12,7 +12,8 @@ The code describes itself:
 - **`cargo run -- --help`** lists every way to run it. The list is generated
   from the same table the program dispatches on, so it is always current.
 - **`src/main.rs`** is the map: one line per module, then the mode table.
-- **`CLAUDE.md`** holds the rules for coding agents working in this repo.
+- **`AGENTS.md`** holds the rules for coding agents working in this repo
+  (`CLAUDE.md` just imports it).
 - **`.env.example`** lists every setting.
 
 ## Run
